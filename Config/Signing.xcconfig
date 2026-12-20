@@ -1,0 +1,4 @@
+// A clean checkout builds without any personal signing settings.
+// Tools/config.py generates the optional file from your local .env.
+PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon
+#include? "Local.xcconfig"
