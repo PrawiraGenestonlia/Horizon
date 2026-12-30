@@ -34,7 +34,12 @@ private final class Reader: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "Horizon.code-reader")
     private var completion: (@MainActor @Sendable (String?) -> Void)?
-    func start(_ done: @escaping @MainActor @Sendable (String?) -> Void) {
+    private var progress: (@MainActor @Sendable (Bool) -> Void)?
+    private var first = false
+    func start(
+        progress: @escaping @MainActor @Sendable (Bool) -> Void,
+        _ done: @escaping @MainActor @Sendable (String?) -> Void
+    ) {
         queue.async { [self] in
             #if os(iOS)
                 let source = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
@@ -57,6 +62,7 @@ private final class Reader: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
             output.alwaysDiscardsLateVideoFrames = true
             output.setSampleBufferDelegate(self, queue: queue)
             session.addOutput(output)
+            self.progress = progress
             completion = done
             session.startRunning()
         }
@@ -64,6 +70,7 @@ private final class Reader: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     func stop() {
         queue.async { [self] in
             completion = nil
+            progress = nil
             session.stopRunning()
         }
     }
@@ -74,10 +81,14 @@ private final class Reader: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         let request = VNDetectBarcodesRequest()
         request.symbologies = [.qr]
         try? VNImageRequestHandler(cvPixelBuffer: pixels).perform([request])
-        guard
-            let part = request.results?.compactMap({ $0.payloadStringValue })
-                .first(where: { $0.hasPrefix("HZ5|") }), let code = optical.read(part)
-        else { return }
+        let part = request.results?.compactMap(\.payloadStringValue).first { $0.hasPrefix("HZ5|") }
+        let code = part.flatMap { optical.read($0) }
+        let waiting = optical.waitingForSecondPart()
+        if code == nil, waiting != first, let progress {
+            first = waiting
+            Task { @MainActor in progress(waiting) }
+        }
+        guard let code else { return }
         completion = nil
         Task { @MainActor in done(code) }
     }
@@ -115,48 +126,76 @@ private final class Reader: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
 struct ScanSheet: View {
     let receive: (String) -> Void
-    var title = "Scan the moving code on your Mac"
+    var title = "Point the camera at your Mac’s code"
     @Environment(\.scenePhase) private var phase
     @State private var reader = Reader()
     @State private var message: String?
-    @State private var scanning = false
+    @State private var partial = false
+    @State private var completed = false
+    @State private var scanID = UUID()
     var body: some View {
         VStack(spacing: 16) {
             Text(title).font(.headline)
-            Text("Hold steady for both parts of the changing code.")
-                .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Label(
+                partial ? "Almost there. Hold steady…" : "Keep the code inside the frame.",
+                systemImage: partial ? "checkmark.circle.fill" : "viewfinder"
+            )
+            .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if let message {
                 Text(message).multilineTextAlignment(.center)
             } else {
-                CameraPreview(reader: reader).aspectRatio(1, contentMode: .fit).clipShape(.rect(cornerRadius: 22))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.72), lineWidth: 2)
-                            .padding(16).allowsHitTesting(false)
-                    }
+                CameraPreview(reader: reader).id(scanID).aspectRatio(1, contentMode: .fit).clipShape(
+                    .rect(cornerRadius: 22)
+                )
+                .overlay { ScanGuide(partial: partial) }
             }
 
         }.padding()
             #if os(macOS)
                 .frame(width: 370, height: 402)
             #endif
-            .task {
+            .task(id: scanID) {
+                let token = scanID
+                guard !completed, phase != .background else { return }
                 let allowed = await AVCaptureDevice.requestAccess(for: .video)
                 guard !Task.isCancelled else { return }
                 guard allowed else {
-                    message = "Camera access is off. You can pair manually instead."
+                    message = "Camera access is off. Choose Advanced to pair manually."
                     return
                 }
-                scanning = true
-                reader.start { code in
+                guard scanID == token else { return }
+                reader.start(progress: { value in
+                    guard token == scanID, !completed else { return }
+                    partial = value
+                }) { code in
+                    guard token == scanID, !completed else { return }
                     if let code {
+                        completed = true
                         reader.stop()
+                        #if os(iOS)
+                            UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        #endif
                         receive(code)
                     } else {
                         message = "Camera unavailable. Use manual pairing."
                     }
                 }
             }
-            .onChange(of: phase) { if phase == .background && scanning { reader.stop() } }
-            .onDisappear { reader.stop() }
+            .onChange(of: phase) { old, new in
+                guard !completed else { return }
+                if new == .background {
+                    reader.stop()
+                    partial = false
+                    scanID = UUID()
+                } else if old == .background {
+                    reader = Reader()
+                    message = nil
+                    scanID = UUID()
+                }
+            }
+            .onDisappear {
+                reader.stop()
+                scanID = UUID()
+            }
     }
 }

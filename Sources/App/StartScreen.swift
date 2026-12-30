@@ -5,26 +5,43 @@ import SwiftUI
 #endif
 
 struct StartScreen: View {
-    let paired: Bool
+    enum Action {
+        case checkStatus, chooseSource, workspace, backup, start, availability, manage, forget, refresh
+    }
+    let devices: [TrustedDevice]
+    var availablePeers: Set<String> = []
+    var monitoring: Set<String> = []
     let issue: String?
-    let share, connect, manual, setup, forget, demo: () -> Void
-    var canRoute = false
-    var remote: () -> Void = {}
-    var hostName: String?
-    var manage: () -> Void = {}
-    var savedSettings: ViewerSettings?
-    var viewerAddress: String?
-    var hostAddress: String?
-    var standby: () -> Void = {}
-    var scanAgain: () -> Void = {}
-    @State private var debug = false
-    @State private var local = !Nearby.addresses.isEmpty
-    @AppStorage("streamQuality") private var quality = StreamQuality.hd
-    #if os(macOS)
-        @State private var ready = MacControlAccess.current == .ready
+    var retryID: String? = nil
+    let share, connect, manual, setup, demo: () -> Void
+    let action: (TrustedDevice, Action) -> Void
+    @State private var panel: HomePanel?
+    @State private var showDiagnostics = false
+    @State private var requestedTest: (TrustedDevice, Bool)?
+    #if os(iOS)
+        @AppStorage("autoCellularTest") private var runTest = false
     #endif
-    @Environment(\.colorScheme) private var scheme
-    private var accent: Color { HorizonStyle.accent(scheme == .dark) }
+    @State private var query = ""
+    private var filteredDevices: [TrustedDevice] {
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard devices.count >= 4, !name.isEmpty else { return devices }
+        return devices.filter { $0.title.localizedStandardContains(name) }
+    }
+    @State private var presence = PresenceObserver()
+    private var visiblePeers: [String] {
+        guard scene == .active, panel == nil else { return [] }
+        return devices.filter { !$0.isViewer }.map(\.id)
+    }
+    @State private var local = !Nearby.pairingAddresses.isEmpty
+
+    #if os(macOS)
+        @AppStorage("presenceDisabled") private var previouslyHidden = false
+        @SceneStorage("serverSection") private var macSection = ServerSection.overview.rawValue
+        @State private var ready = MacControlAccess.current == .ready
+        @State private var captureReady = CGPreflightScreenCaptureAccess()
+    #endif
+    @Environment(\.scenePhase) private var scene
+    private var accent: Color { HorizonStyle.action }
     var body: some View {
         Group {
             #if os(macOS)
@@ -33,340 +50,307 @@ struct StartScreen: View {
                 mobile
             #endif
         }
+        .task(id: visiblePeers) {
+            if !visiblePeers.isEmpty { await presence.run(devices) }
+        }
         .task {
             while !Task.isCancelled {
-                let online = !Nearby.addresses.isEmpty
+                let online = !Nearby.pairingAddresses.isEmpty
                 if local != online { local = online }
                 #if os(macOS)
                     let access = MacControlAccess.current == .ready
                     if ready != access { ready = access }
+                    let capture = CGPreflightScreenCaptureAccess()
+                    if captureReady != capture { captureReady = capture }
                 #endif
                 try? await Task.sleep(for: .seconds(2))
             }
         }
-        .sheet(isPresented: $debug) {
-            NavigationStack {
-                Form {
-                    Section("Connection") {
-                        LabeledContent("Local IPv4", value: local ? "Available" : "Unavailable")
-                        LabeledContent("Saved Mac", value: paired ? "Yes" : "No")
-                        LabeledContent(
-                            "Version",
-                            value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString")
-                                as? String ?? "Development")
-                    }
-                    Section("Playback test") {
-                        Text(
-                            "Check H.264 playback with a synthetic 1080p desktop and audio meter. Compare the source and decoded video or inspect frame statistics. This test uses no camera, microphone or screen capture."
-                        )
-                        Button("Try Local Demo", systemImage: "play.circle") {
-                            debug = false
-                            demo()
-                        }
-                    }
-                }.formStyle(.grouped).navigationTitle("Debugging")
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { debug = false } } }
+        #if os(iOS)
+            .task(id: "\(visiblePeers)-\(runTest && panel == nil && scene == .active)") {
+                guard runTest, panel == nil, scene == .active else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                for device in devices where !device.isViewer && InternetDiscovery.canFindHost(device.key) {
+                    guard !Task.isCancelled else { return }
+                    guard !presence.seen.contains(device.id) else { continue }
+                    await CellularHistory.automatic(device)
+                }
             }
-            #if os(macOS)
-                .frame(width: 440, height: 375)
-            #endif
-        }
+        #endif
+        .sheet(
+            item: $panel,
+            onDismiss: {
+                if let (selected, desktop) = requestedTest {
+                    requestedTest = nil
+                    guard
+                        let device = devices.first(where: { $0.id == selected.id && $0.key.matches(selected.key) }
+                        ),
+                        !desktop || !device.healthOnly
+                    else { return }
+                    action(device, desktop ? .start : .checkStatus)
+                }
+            },
+            content: { page in
+                HomePanelSheet(
+                    devices: devices, local: local, topic: page, demo: demo,
+                    diagnose: {
+                        #if os(macOS)
+                            showDiagnostics = true
+                        #endif
+                        panel = nil
+                    },
+                    test: { device, desktop in
+                        requestedTest = (device, desktop)
+                        panel = nil
+                    })
+            })
     }
     private var tools: some View {
-        Menu {
-            if paired {
-                #if os(macOS)
-                    Button("Scan Mac Code", systemImage: "qrcode.viewfinder", action: scanAgain)
-                #endif
-                Button("Forget Mac…", systemImage: "trash", role: .destructive, action: forget)
-                Divider()
-            } else {
-                #if os(macOS)
-                    Button("Pair Manually", systemImage: "keyboard", action: manual)
-                #endif
-            }
-            Button("Debugging…", systemImage: "wrench.and.screwdriver", action: { debug = true })
-        } label: {
-            Image(systemName: "ellipsis").font(.system(size: 17, weight: .semibold))
-                .frame(width: 40, height: 40).contentShape(Circle())
-        }
-        .accessibilityLabel("More options").menuIndicator(.hidden).help("More options")
+        HomeMenu(open: { panel = $0 }).foregroundStyle(accent)
+    }
+    private var inputReady: Bool {
         #if os(macOS)
-            .menuStyle(.borderlessButton).fixedSize()
+            ready
         #else
-            .buttonStyle(.plain).foregroundStyle(.primary).frame(width: 44, height: 44)
-            .horizonGlass(interactive: true)
+            true
         #endif
+    }
+    @ViewBuilder private var cards: some View {
+        if devices.count >= 4 {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(HorizonStyle.secondaryText)
+                    .accessibilityHidden(true)
+                TextField("Find a device", text: $query).textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                        .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(HorizonStyle.secondaryText)
+                        .frame(minWidth: 32, minHeight: 32)
+                }
+            }
+            .frame(minHeight: 44).padding(.horizontal, 12).background(.quaternary.opacity(0.5), in: Capsule())
+        }
+        if filteredDevices.isEmpty {
+            ContentUnavailableView(
+                "No matching devices", systemImage: "magnifyingglass",
+                description: Text("Try another name or clear the search."))
+        }
+        let visible = filteredDevices
+        ForEach(visible) { device in
+            if device.id != visible.first?.id { Divider() }
+            TrustedCard(
+                device: device, featured: devices.count == 1,
+                duplicateName: devices.contains {
+                    $0.id != device.id && $0.title.localizedCaseInsensitiveCompare(device.title) == .orderedSame
+                }, detected: presence.seen.contains(device.id),
+                searching: !device.isViewer && presence.searching && !presence.blocked,
+                inputReady: inputReady, monitoring: monitoring.contains(device.peer),
+                ready: availablePeers.contains(device.peer),
+                primary: { action(device, .start) }, checkStatus: { action(device, .checkStatus) },
+                manage: { action(device, .manage) },
+                forget: { action(device, .forget) },
+                refresh: { action(device, .refresh) }, retry: retryID == device.id)
+        }
     }
 
     @ViewBuilder private var notice: some View {
         if let issue, !issue.isEmpty {
             let stopped = ["Sharing stopped.", "The other device ended the session."].contains(issue)
             Label(issue, systemImage: stopped ? "info.circle" : "exclamationmark.triangle.fill")
-                .foregroundStyle(stopped ? Color.secondary : .orange)
+                .foregroundStyle(stopped ? Color.secondary : HorizonStyle.warning)
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
         }
     }
 
     #if os(macOS)
-        private var mac: some View {
-            SharingLayout {
-                SharingLead(
-                    title: "Share this Mac",
-                    subtitle: hostName == nil
-                        ? "Pair with another device to view or control this screen."
-                        : savedSettings?.fastConnect == true
-                            ? "Start sharing now, or choose Remote Standby so your device can connect later."
-                            : "Start here, then choose Connect on " + (hostName ?? "your device") + "."
-                ) {
-                    Button(action: share) {
-                        Label(
-                            hostName == nil ? "Show Code" : "Start Sharing",
-                            systemImage: hostName == nil ? "qrcode" : "rectangle.on.rectangle")
-                    }.buttonStyle(HorizonAction())
-                    if savedSettings?.fastConnect == true {
-                        Button("Remote Standby…", systemImage: "key", action: standby)
-                            .buttonStyle(.plain).font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(accent).padding(.horizontal, 15).frame(minHeight: 35)
-                            .horizonGlass(interactive: true)
-                            .help("Allow your paired device to start a session with a passphrase.")
-                    } else {
-                        Label("Direct and encrypted", systemImage: "lock.fill")
-                            .foregroundStyle(.secondary).font(.callout).padding(.top, 3)
-                    }
-                }
-            } detail: {
-                VStack(alignment: .leading, spacing: 17) {
-                    notice
-                    if let savedSettings {
-                        VStack(alignment: .leading, spacing: 9) {
-                            heading("Paired device")
-                            HorizonPanel {
-                                Button(action: manage) {
-                                    HStack(spacing: 12) {
-                                        HorizonSymbol(symbol: deviceSymbol, color: accent, size: 38)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(hostName ?? "Your device").font(
-                                                .system(size: 15, weight: .semibold)
-                                            )
-                                            .lineLimit(1).truncationMode(.middle)
-                                            Text(
-                                                savedSettings.display == nil
-                                                    ? "Choose a display each time" : "Saved display"
-                                            )
-                                            .font(.callout).foregroundStyle(.secondary)
-                                        }
-                                        Spacer(minLength: 4)
-                                        Text("Manage Access").foregroundStyle(accent).fixedSize()
-                                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(
-                                            .secondary)
-                                    }.frame(minHeight: 66).contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                if savedSettings.remote, let hostAddress {
-                                    Divider().padding(.leading, 50)
-                                    PrivateAddressRow(address: hostAddress).padding(.vertical, 9)
-                                }
-                            }
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 10) {
-                            heading("First connection")
-                            HorizonPanel {
-                                tip("1.circle.fill", "Show a code on this Mac.")
-                                Divider().padding(.leading, 32)
-                                tip("2.circle.fill", "Choose Scan Mac Code on your other device.")
-                                Divider().padding(.leading, 32)
-                                tip("3.circle.fill", "Compare the digits and choose a display.")
+        @ViewBuilder private var mac: some View {
+            ServerDashboard(
+                devices: devices, available: availablePeers, monitoring: monitoring, local: local,
+                issue: issue,
+                hosting: DashboardHosting(
+                    pair: share, scan: connect, connectHost: { action($0, .start) },
+                    configureDisplay: { action($0, $0.canManageBackup ? .backup : .workspace) }),
+                present: { panel = $0 },
+                showDiagnostics: $showDiagnostics, selection: $macSection, remote: { remoteAccess }
+            )
+        }
+
+        @ViewBuilder private var macPermissions: some View {
+            let needsScreen = !captureReady && devices.contains { $0.isViewer && !$0.healthOnly }
+            let needsInput = !ready && devices.contains { $0.settings?.control == true }
+            if needsScreen || needsInput {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Mac permissions").font(DashboardText.section).accessibilityAddTraits(.isHeader)
+                    if needsScreen {
+                        permissionRow("Screen Recording", icon: "display",
+                            detail: "Allow Horizon to share the saved display.") {
+                            captureReady = CGRequestScreenCaptureAccess()
+                            if !captureReady, let url = URL(string:
+                                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                                NSWorkspace.shared.open(url)
                             }
                         }
                     }
-                    VStack(alignment: .leading, spacing: 9) {
-                        heading("Sharing settings")
-                        HorizonPanel {
-                            option("wifi", .blue, "Local network") {
-                                if local {
-                                    readyLabel
-                                } else {
-                                    Label(
-                                        savedSettings?.remote == true ? "Nearby Wi-Fi only" : "Join Wi-Fi",
-                                        systemImage: "exclamationmark.triangle.fill"
-                                    ).foregroundStyle(.orange)
-                                        .help("Keep Wi-Fi on nearby. First pairing needs the same local network.")
-                                }
-                            }
-                            Divider().padding(.leading, 46)
-                            option("keyboard", .indigo, "Keyboard and mouse") {
-                                if ready {
-                                    readyLabel
-                                } else {
-                                    Button("Review…", systemImage: "exclamationmark.triangle.fill", action: setup)
-                                        .buttonStyle(.plain).foregroundStyle(.orange).fontWeight(.medium)
-                                        .help("Allow Horizon in Accessibility to enable control.")
-                                }
-                            }
-                            Divider().padding(.leading, 46)
-                            option("rectangle.inset.filled", .teal, "Video quality") {
-                                Picker("Video quality", selection: $quality) {
-                                    ForEach(StreamQuality.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                                }.labelsHidden().pickerStyle(.segmented).frame(width: 124)
-                                    .help("1080p uses less bandwidth. 4K preserves more detail.")
-                            }
-                        }
+                    if needsScreen && needsInput { Divider().padding(.leading, 32) }
+                    if needsInput {
+                        permissionRow("Keyboard & mouse", icon: "keyboard",
+                            detail: "Allow approved devices to click and type.", action: setup)
                     }
-                    HStack(spacing: 10) {
-                        Button(action: connect) {
-                            HStack(spacing: 8) {
-                                Image(systemName: "macbook").font(.title3)
-                                Text(paired ? "Connect to saved Mac" : "Connect to another Mac").fontWeight(
-                                    .medium)
-                                Image(systemName: "chevron.right").font(.caption.bold())
-                            }.frame(minHeight: 34).contentShape(Rectangle())
-                        }.buttonStyle(.plain).foregroundStyle(accent)
-                            .help(paired ? "Connect to your paired Mac" : "Scan a code shown by another Mac")
-                        Spacer(minLength: 0)
-                        if canRoute { Button("By IP…", action: remote) }
-                        tools
-                    }.padding(.leading, 3)
                 }
             }
         }
-        private var deviceSymbol: String {
-            let value = hostName?.lowercased() ?? ""
-            if value.contains("ipad") { return "ipad" }
-            if value.contains("mac") { return "macbook" }
-            return value.contains("phone") ? "iphone" : "rectangle.on.rectangle"
-        }
-        private func heading(_ text: String) -> some View {
-            Text(text).font(.system(size: 17, weight: .semibold)).tracking(-0.2)
-                .accessibilityAddTraits(.isHeader)
-        }
-        private var readyLabel: some View {
-            Label("Ready", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(scheme == .dark ? Color(hz: 0x60D4A2) : Color(hz: 0x087752))
-                .font(.system(size: 13, weight: .medium))
-        }
-        private func tip(_ symbol: String, _ note: String) -> some View {
-            HStack(spacing: 11) {
-                Image(systemName: symbol).font(.title2).foregroundStyle(accent)
-                Text(note).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }.frame(minHeight: 46)
-        }
-        private func option<Action: View>(
-            _ symbol: String, _ color: Color, _ title: String, @ViewBuilder action: () -> Action
-        ) -> some View {
+
+        private func permissionRow(_ title: String, icon: String, detail: String,
+                                   action: @escaping () -> Void) -> some View {
             HStack(spacing: 12) {
-                HorizonSymbol(symbol: symbol, color: color)
-                Text(title).font(.system(size: 14, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 1)
-                action().fixedSize()
-            }.frame(minHeight: 59)
+                Image(systemName: icon).foregroundStyle(HorizonStyle.secondaryText)
+                    .frame(width: 20).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).fontWeight(.medium)
+                    Text(detail).font(.callout).foregroundStyle(HorizonStyle.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button("Review…", action: action).accessibilityLabel("Review " + title + " access")
+            }.frame(minHeight: 44)
+        }
+
+        private var remoteAccess: some View {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Devices")
+                            .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        if !devices.isEmpty {
+                            Text("Choose what each device can do on this Mac.").foregroundStyle(
+                                HorizonStyle.secondaryText)
+                        }
+                    }
+                    Spacer(minLength: 10)
+                    if !devices.isEmpty {
+                        Button("Add Device", systemImage: "plus", action: share)
+                            .horizonProminent().controlSize(.large)
+                    }
+                }
+                notice
+                if issue != nil { ConnectionHelp(paired: !devices.isEmpty, state: .idle) }
+                if devices.isEmpty {
+                    HorizonPanel {
+                        VStack(spacing: 10) {
+                            ServerIllustration().frame(maxWidth: 240)
+                            Text("Pair a device").font(.title3.bold())
+                            Text(
+                                "On the same Wi-Fi, tap Scan Mac Code on your phone or choose Connect to another Mac on a second Mac."
+                            )
+                            .foregroundStyle(HorizonStyle.secondaryText).multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320)
+                            Button(action: share) { Label("Show Code", systemImage: "qrcode") }
+                                .buttonStyle(HorizonAction()).frame(maxWidth: 252)
+                        }.padding(.vertical, 16).frame(maxWidth: .infinity)
+                    }
+                } else {
+                    cards
+                }
+                macPermissions
+                if previouslyHidden && devices.contains(where: { $0.isViewer }) {
+                    Button("Resume Nearby Discovery", systemImage: "antenna.radiowaves.left.and.right") {
+                        previouslyHidden = false
+                    }
+                }
+                if devices.isEmpty && !local {
+                    Label("Join the same Wi-Fi as your phone to pair.", systemImage: "wifi.slash").foregroundStyle(
+                        HorizonStyle.warning)
+                }
+                Button(action: connect) {
+                    Label("Connect to another Mac", systemImage: "qrcode.viewfinder")
+                        .fontWeight(.medium).frame(minHeight: 32)
+                }.buttonStyle(.plain).foregroundStyle(accent)
+            }
         }
     #else
-        @Environment(\.verticalSizeClass) private var vertical
-        @Environment(\.dynamicTypeSize) private var dynamic
         private var mobile: some View {
-            GeometryReader { proxy in
-                let landscape = vertical == .compact && !dynamic.isAccessibilitySize && proxy.size.width > 590
-                let layout =
-                    landscape ? AnyLayout(HStackLayout(spacing: 30)) : AnyLayout(VStackLayout(spacing: 12))
-                let width = min(proxy.size.width - 44, landscape ? 800 : 445)
-                let art = min(346, max(182, proxy.size.height * 0.44))
-                ScrollView {
-                    VStack(spacing: 0) {
-                        HStack {
-                            Image(systemName: "sun.horizon.fill").symbolRenderingMode(.palette)
-                                .foregroundStyle(accent, Color.orange).font(.title2.weight(.semibold))
-                            Text("Horizon").font(.title2.bold()).tracking(-0.6)
-                            Spacer()
-                            tools
-                        }.padding(.top, 5)
-                        Spacer(minLength: 6)
-                        layout {
-                            VStack(spacing: 10) {
-                                PairedDisplays().frame(maxWidth: landscape ? 250 : art)
-                                Text(paired ? "Your Mac" : "Pair your Mac")
-                                    .font(.largeTitle.bold()).tracking(-0.9).multilineTextAlignment(.center)
-                                    .accessibilityAddTraits(.isHeader)
-                                if paired {
-                                    Text(
-                                        canRoute
-                                            ? "Keep Wi-Fi on nearby. Your Mac must be awake, unlocked and sharing or in Remote Standby."
-                                            : "Join the same Wi-Fi. Choose Start Sharing or Remote Standby on your Mac."
-                                    )
-                                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true).lineSpacing(2).frame(
-                                        maxWidth: 330)
-                                }
-                            }.frame(maxWidth: .infinity)
-                            VStack(spacing: 18) {
-                                notice
-                                if !paired {
-                                    VStack(alignment: .leading, spacing: 14) {
-                                        step("wifi", "Join the same Wi-Fi as your Mac.")
-                                        step("qrcode", "Open Horizon on your Mac and choose Show Code.")
-                                        step(
-                                            "checkmark.shield",
-                                            "Scan the code and compare the digits on both devices.")
-                                    }.padding(.vertical, 8).horizonEntrance(delay: 0.05)
-                                } else if canRoute, let viewerAddress {
-                                    HorizonPanel {
-                                        PrivateAddressRow(address: viewerAddress).padding(.vertical, 13)
+            NavigationStack {
+                GeometryReader { proxy in
+                    let solo = devices.count <= 1
+                    let margin: CGFloat = proxy.size.width < 375 ? 16 : 20
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            notice
+                            if devices.isEmpty {
+                                firstPair
+                            } else {
+                                if devices.count > 1 {
+                                    let count = devices.filter { presence.seen.contains($0.id) }.count
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(
+                                            count > 0 && !presence.blocked
+                                                ? "\(devices.count) paired · \(count) seen nearby"
+                                                : "\(devices.count) paired Macs"
+                                        )
+                                        .font(.headline).monospacedDigit()
+                                        Text(
+                                            "Choose Monitor for a live reading. A Mac can still be reachable away from home."
+                                        )
+                                        .font(.subheadline).foregroundStyle(HorizonStyle.secondaryText)
                                     }
-                                    .padding(.vertical, 7)
                                 }
-                                if !local && !canRoute {
-                                    Label("Connect to a local Wi-Fi network.", systemImage: "wifi.exclamationmark")
-                                        .font(.callout).foregroundStyle(.orange)
+                                cards
+                                if issue != nil || presence.blocked {
+                                    ConnectionHelp(paired: true, state: .idle)
                                 }
-                                VStack(spacing: 7) {
-                                    Button(action: paired ? connect : scanAgain) {
-                                        Label(
-                                            paired ? "Connect" : "Scan Mac Code",
-                                            systemImage: paired ? "display" : "qrcode.viewfinder")
-                                    }.buttonStyle(HorizonAction()).horizonEntrance(delay: 0.1)
-                                    if paired {
-                                        ViewThatFits(in: .horizontal) {
-                                            HStack(spacing: 20) { savedActions.fixedSize() }
-                                            VStack(spacing: 2) { savedActions }
-                                        }
-                                    } else {
-                                        Button("Pair Manually", action: manual).frame(minHeight: 44)
-                                    }
-                                }.font(.subheadline.weight(.semibold)).tint(accent)
-                            }.frame(maxWidth: .infinity)
+                            }
                         }
-                        Spacer(minLength: 10)
-                        Label("Direct and encrypted", systemImage: "lock.fill")
-                            .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                            .padding(.bottom, 12)
-                    }.frame(width: max(0, width)).frame(minHeight: proxy.size.height).frame(maxWidth: .infinity)
-                }.scrollBounceBehavior(.basedOnSize)
-            }.background {
-                ZStack {
-                    HorizonStyle.background(scheme == .dark)
-                    HorizonBackdrop().mask(
-                        LinearGradient(
-                            colors: [.white, .white, .clear],
-                            startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.7)))
-                }.ignoresSafeArea()
+                        .frame(maxWidth: solo ? 450 : 580, alignment: .leading)
+                        .padding(.horizontal, margin)
+                        .padding(.vertical, solo ? 32 : 16)
+                        .frame(maxWidth: .infinity)
+                    }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .defaultScrollAnchor(solo ? .center : .top, for: .alignment)
+                }.background(HorizonStyle.canvas.ignoresSafeArea())
+                    .navigationTitle(
+                        devices.isEmpty ? "" : devices.count == 1 ? "Home" : "My Macs"
+                    )
+                    .navigationBarTitleDisplayMode(devices.count <= 1 ? .inline : .large)
+                    .toolbar {
+                        if !devices.isEmpty {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button("Add Mac", systemImage: "plus", action: connect)
+                            }
+                        }
+                        ToolbarItem(placement: .topBarTrailing) { tools }
+                    }
             }
         }
-        @ViewBuilder private var savedActions: some View {
-            Button("Scan Mac Code", systemImage: "qrcode.viewfinder", action: scanAgain)
-                .frame(minHeight: 44).accessibilityHint("Pair again when your Mac shows a code.")
-            if canRoute {
-                Button("Connect by IP", systemImage: "network", action: remote).frame(minHeight: 44)
-                    .accessibilityHint("Requires a reachable private address.")
-            }
-        }
-        private func step(_ symbol: String, _ text: String) -> some View {
-            HStack(spacing: 14) {
-                Image(systemName: symbol).font(.title3.weight(.medium)).foregroundStyle(accent)
-                    .frame(width: 30).accessibilityHidden(true)
-                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
-            }.accessibilityElement(children: .combine)
+
+        private var firstPair: some View {
+            VStack(spacing: 0) {
+                DevicePortrait(.pair, reveal: true).frame(maxWidth: 272)
+                Text("Pair your Mac").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
+                    .foregroundStyle(HorizonStyle.text).padding(.top, 28)
+                Text("Open Horizon on your Mac and finish setup. On the same Wi‑Fi, choose Show Code on the Mac, then scan it here.")
+                    .foregroundStyle(HorizonStyle.secondaryText).lineSpacing(2)
+                    .frame(maxWidth: 330).padding(.top, 12)
+                if !local {
+                    Label("Waiting for a local network", systemImage: "wifi.exclamationmark")
+                        .foregroundStyle(HorizonStyle.warning).padding(.top, 12)
+                }
+                Button(action: connect) {
+                    Label("Scan Mac Code", systemImage: "qrcode.viewfinder")
+                }.buttonStyle(HorizonAction()).padding(.top, 32)
+                Button("Pair manually", action: manual).tint(HorizonStyle.action).frame(minHeight: 44)
+                    .padding(.top, 8)
+                DisclosureGroup("Can’t find Show Code?") {
+                    Text("In Horizon on your Mac, open Home. If Devices is locked, finish setup or restore your subscription on the Mac first.")
+                        .font(.subheadline).foregroundStyle(HorizonStyle.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                }
+                .font(.subheadline).tint(HorizonStyle.action)
+                .frame(maxWidth: 272, minHeight: 44)
+            }.multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
         }
     #endif
 }
@@ -379,23 +363,18 @@ struct PrivateAddressRow: View {
             Image(systemName: "point.3.connected.trianglepath.dotted").font(.title3).foregroundStyle(.tint)
                 .frame(width: 24).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text("Horizon address").font(.headline)
-                Text(address).font(.callout.monospaced()).foregroundStyle(.secondary)
+                Text("Pairing ID").font(.headline)
+                Text(address).font(.callout.monospaced()).foregroundStyle(HorizonStyle.secondaryText)
                     .textSelection(.enabled).privacySensitive()
             }
             Spacer(minLength: 4)
-            Button("About this address", systemImage: "info.circle") { explain = true }
+            Button("About this ID", systemImage: "info.circle") { explain = true }
                 .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.tint)
                 .frame(minWidth: 32, minHeight: 32)
                 .popover(isPresented: $explain) {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("Private to this pair").font(.headline)
-                        Text(
-                            "Horizon uses this address to recognize your device on a local network or over nearby Wi-Fi. It stays the same when your IP changes. No address directory or relay is involved."
-                        )
-                        Text(
-                            "Far apart? Both devices still need a reachable private network. This address only works inside Horizon."
-                        ).foregroundStyle(.secondary)
+                        Text("Your devices use this ID to recognize each other. You never need to enter it.")
                     }.frame(idealWidth: 288, maxWidth: 320).fixedSize(horizontal: false, vertical: true).padding()
                         .presentationCompactAdaptation(.popover)
                 }

@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "Marketing/index.html"
+        ],
+        "createdAt": "2026-12-27T09:40:04.086Z",
+        "reason": "Codex measured 22px clear space below the footer rule in WebKit at 320, 390, 740 and 1120 points at 100% and 200% text. The static check misses the grouped padding-block declaration. Tools/CheckSite.swift checks the rendered inset."
+      }
+    ]
+  }
+}

@@ -64,6 +64,9 @@ public struct OpticalCode: Sendable {
 public struct OpticalReader: Sendable {
     private var pending: (UUID, String, String, String, ContinuousClock.Instant)?
     public init() {}
+    public func waitingForSecondPart(at now: ContinuousClock.Instant = .now) -> Bool {
+        pending.map { $0.4 > now } ?? false
+    }
     public mutating func read(_ value: String, now: ContinuousClock.Instant = .now) -> String? {
         guard value.utf8.count < 150 else { return nil }
         let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)

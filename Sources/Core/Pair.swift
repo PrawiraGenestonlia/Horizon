@@ -3,6 +3,10 @@ import Foundation
 import Network
 import Security
 
+#if os(macOS)
+    import CoreGraphics
+#endif
+
 // A generated, 32-byte pairing secret. No short passwords or PINs.
 // The checksum catches typing errors. Only the Keychain loader can construct
 // credentials that authorize a routed connection.
@@ -10,9 +14,35 @@ public struct PairSecret: Sendable {
     let key: SymmetricKey
     let rememberedPeer: String?
     private var record: HostRecord?
+    // Serialize host Keychain read/modify/write operations. Preference and
+    // route updates must never roll back a revocation or failed attempt.
+    private static let hostWrites = NSLock()
+    var savedAccess: SavedAccess? { record?.access }
+    public var unlockAttemptsLeft: Int? { savedAccess?.remaining }
+    public var checksPrivateRoute: Bool { savedAccess?.route != nil }
+    /// New approval IDs invalidate old read-only permissions on re-pairing.
+    public var statusApproval: UUID? { savedAccess?.id }
+    public var hasBiometricGrant: Bool { savedAccess != nil }
+    public func canEnrollLocally(owner: String) -> Bool {
+        guard let record, record.owner == owner, record.requiresOwner != true,
+            record.access == nil, rememberedPeer != nil
+        else { return false }
+        let prefs = settings(for: owner)
+        return prefs.fastConnect && prefs.remote && prefs.display != nil
+    }
+    public var backupDisplay: UUID? { savedAccess?.backupDisplay }
+    public var remoteAccessOn: Bool { savedAccess?.enabled == true }
     public private(set) var lastRoute: String?
     public private(set) var acceptsRemote = false
     public var isStored: Bool { rememberedPeer != nil }
+
+    /// Local Keychain metadata for this pairing and signing key only.
+    public func unlockBinding(for publicKey: Data) -> Data? {
+        guard isStored else { return nil }
+        return Data(
+            HMAC<SHA256>.authenticationCode(
+                for: Data("Horizon/local-login/1/".utf8) + publicKey, using: key))
+    }
     public init() {
         key = SymmetricKey(size: .bits256)
         rememberedPeer = nil
@@ -33,13 +63,56 @@ public struct PairSecret: Sendable {
         key = SymmetricKey(data: bytes.prefix(32))
         rememberedPeer = nil
     }
-    private static func query(host: Bool) -> [CFString: Any] {
+    private static func query(host: Bool, peer: String? = nil) -> [CFString: Any] {
         [
             kSecClass: kSecClassGenericPassword,
             kSecAttrService: (Bundle.main.bundleIdentifier ?? "org.example.Horizon") + ".pair.v2",
-            kSecAttrAccount: host ? "viewer" : "mac", kSecAttrSynchronizable: false,
+            kSecAttrAccount: account(host: host, peer: peer), kSecAttrSynchronizable: false,
         ]
     }
+    // Keep the original single-device slot intact. New records are individually
+    // addressable so removing a viewer never touches another viewer's grants.
+    static func account(host: Bool, peer: String?) -> String {
+        (host ? "viewer" : "mac") + (peer.map { "." + $0 } ?? "")
+    }
+
+    private static func location(host: Bool, peer: String) throws -> [CFString: Any] {
+        guard peer.utf8.count == 64, peer.allSatisfy(\.isHexDigit) else {
+            throw Failure.invalid("Invalid device identity.")
+        }
+        if let old = try read(host: host, peer: nil), old.0 == peer { return query(host: host) }
+        return query(host: host, peer: peer)
+    }
+
+    public static func devices(host: Bool) throws -> [(String, Self)] {
+        var scan = query(host: host)
+        scan.removeValue(forKey: kSecAttrAccount)
+        scan[kSecReturnAttributes] = true
+        scan[kSecMatchLimit] = kSecMatchLimitAll
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(scan as CFDictionary, &item)
+        if status == errSecItemNotFound { return [] }
+        try check(status, "List paired devices")
+        guard let entries = item as? [[String: Any]] else {
+            throw Failure.invalid("Unable to read paired devices.")
+        }
+        let prefix = account(host: host, peer: nil)
+        var devices = [(String, Self)]()
+        for entry in entries {
+            guard let name = entry[kSecAttrAccount as String] as? String,
+                name == prefix || name.hasPrefix(prefix + ".")
+            else { continue }
+            let peer = name == prefix ? nil : String(name.dropFirst(prefix.count + 1))
+            if let value = try read(host: host, peer: peer) {
+                guard !devices.contains(where: { $0.0 == value.0 }) else {
+                    throw Failure.invalid("Duplicate device.")
+                }
+                devices.append(value)
+            }
+        }
+        return devices.sorted { $0.0 < $1.0 }
+    }
+
     public func settings(for owner: String) -> ViewerSettings {
         guard isStored, let record, record.owner == owner else { return ViewerSettings() }
         return record.settings.normalized()
@@ -50,7 +123,7 @@ public struct PairSecret: Sendable {
         return data
     }
     func persist(peer: String, host: Bool, record: HostRecord? = nil, acceptsRemote: Bool = false) throws {
-        var item = Self.query(host: host)
+        var item = try Self.location(host: host, peer: peer)
         item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         var bytes = try data(peer: peer, record: record)
         if !host && acceptsRemote { bytes.append(1) }
@@ -85,24 +158,24 @@ public struct PairSecret: Sendable {
     }
 
     func replaceViewerPair(peer: String, with fresh: PairSecret, remote: Bool) throws {
-        guard let (_, current) = try Self.restore(host: false) else {
+        guard let (_, current) = try Self.restore(host: false, peer: peer) else {
             throw Failure.invalid("The saved Mac is unavailable.")
         }
         let bytes = try replacementBytes(peer: peer, current: current, fresh: fresh, remote: remote)
-        try Self.updateViewerBytes(bytes)
+        try Self.updateViewerBytes(bytes, peer: peer)
     }
 
     func undoViewerReplacement(peer: String, pending: PairSecret) throws {
-        guard let (savedPeer, current) = try Self.restore(host: false), savedPeer == peer,
+        guard let (savedPeer, current) = try Self.restore(host: false, peer: peer), savedPeer == peer,
             current.key == pending.key
         else { return }
-        try Self.updateViewerBytes(viewerBytes(peer: peer))
+        try Self.updateViewerBytes(viewerBytes(peer: peer), peer: peer)
     }
 
-    private static func updateViewerBytes(_ bytes: Data) throws {
+    private static func updateViewerBytes(_ bytes: Data, peer: String) throws {
         let update: [CFString: Any] = [kSecValueData: bytes]
         try check(
-            SecItemUpdate(query(host: false) as CFDictionary, update as CFDictionary),
+            SecItemUpdate(try location(host: false, peer: peer) as CFDictionary, update as CFDictionary),
             "Update the saved Mac pairing")
     }
 
@@ -113,8 +186,12 @@ public struct PairSecret: Sendable {
         else {
             throw Failure.invalid("Invalid pairing record")
         }
-        let record =
+        var record =
             !host || bytes.count == 96 ? nil : try JSONDecoder().decode(HostRecord.self, from: bytes.dropFirst(96))
+        if let grant = record?.access, !grant.validKey {
+            record?.access = nil
+            record?.requiresOwner = true
+        }
         var result = Self(raw: Data(bytes.dropFirst(64).prefix(32)), pin: pin, record: record)
         result.acceptsRemote = !host && bytes.count > 96
         result.lastRoute = record?.settings.remote == true ? record?.route : nil
@@ -131,21 +208,70 @@ public struct PairSecret: Sendable {
         self.record = record
     }
     func update(peer: String, owner: String, settings: ViewerSettings) throws {
-        guard let saved = try Self.restore(host: true), saved.0 == peer, saved.1.key == key else {
+        Self.hostWrites.lock()
+        defer { Self.hostWrites.unlock() }
+        guard let saved = try Self.restore(host: true, peer: peer), saved.0 == peer, saved.1.key == key else {
             throw Failure.invalid("Pairing changed. Reconnect before saving.")
         }
+        let retained = saved.1.savedAccess?.retained(
+            for: settings.normalized(), owner: owner, route: saved.1.lastRoute)
         let bytes = try data(
             peer: peer,
             record: HostRecord(
                 owner: owner, settings: settings.normalized(),
-                route: settings.normalized().remote ? saved.1.lastRoute : nil))
+                route: settings.normalized().remote ? saved.1.lastRoute : nil,
+                access: retained,
+                requiresOwner: saved.1.hasBiometricGrant ? true : saved.1.record?.requiresOwner))
         let update: [CFString: Any] = [kSecValueData: bytes]
         try check(
-            SecItemUpdate(Self.query(host: true) as CFDictionary, update as CFDictionary),
+            SecItemUpdate(try Self.location(host: true, peer: peer) as CFDictionary, update as CFDictionary),
             "Save viewer preferences")
+        #if os(macOS)
+            if retained == nil, let id = saved.1.statusApproval { HealthSharing.revoke(id) }
+        #endif
     }
+    /// Only the Mac writes this field. Never place access material in
+    /// ViewerSettings, pairing packets, or a viewer-side Keychain record.
+    func modifyAccess(
+        owner: String, firstBinding: Bool = false,
+        _ change: (SavedAccess?, ViewerSettings, String?) throws -> SavedAccess?
+    )
+        throws
+    {
+        Self.hostWrites.lock()
+        defer { Self.hostWrites.unlock() }
+        guard let peer = rememberedPeer, let (_, current) = try Self.restore(host: true, peer: peer),
+            matches(current), var record = current.record, record.owner == owner
+        else { throw Failure.invalid("Check your saved device.") }
+        if firstBinding && !current.canEnrollLocally(owner: owner) {
+            throw Failure.invalid("This device needs approval on the Mac.")
+        }
+        let previous = record.access
+        if previous != nil { record.requiresOwner = true }
+        record.access = try change(previous, record.settings.normalized(), current.lastRoute)
+        let update: [CFString: Any] = [kSecValueData: try data(peer: peer, record: record)]
+        try check(
+            SecItemUpdate(try Self.location(host: true, peer: peer) as CFDictionary, update as CFDictionary),
+            "Update device approval")
+        #if os(macOS)
+            if let previous { HealthSharing.didSaveAccess(from: previous, to: record.access) }
+        #endif
+    }
+
+    public func forgetBiometricGrant(owner: String) throws {
+        try modifyAccess(owner: owner) { access, _, _ in
+            guard access?.id == savedAccess?.id, access?.enabled != true else {
+                throw Failure.invalid("Pause connections for this device first.")
+            }
+            return nil
+        }
+    }
+
     func rememberRoute(_ address: String, host: Bool, owner: String) throws {
-        guard let peer = rememberedPeer, let current = try Self.restore(host: host), matches(current.1),
+        if host { Self.hostWrites.lock() }
+        defer { if host { Self.hostWrites.unlock() } }
+        guard let peer = rememberedPeer, let current = try Self.restore(host: host, peer: peer),
+            matches(current.1),
             try privateIP(address).rawValue.first != 127
         else { throw Failure.invalid("Pairing changed.") }
         if current.1.lastRoute == address { return }
@@ -153,24 +279,36 @@ public struct PairSecret: Sendable {
         if host {
             let settings = current.1.settings(for: owner)
             guard settings.remote else { return }
-            bytes = try data(peer: peer, record: HostRecord(owner: owner, settings: settings, route: address))
+            bytes = try data(
+                peer: peer,
+                record: HostRecord(
+                    owner: owner, settings: settings, route: address,
+                    access: current.1.savedAccess?.retained(for: settings, owner: owner, route: address),
+                    requiresOwner: current.1.hasBiometricGrant ? true : current.1.record?.requiresOwner))
         } else {
             guard current.1.acceptsRemote else { return }
             bytes = try data(peer: peer, record: nil) + Data([1]) + privateIP(address).rawValue
         }
         let update: [CFString: Any] = [kSecValueData: bytes]
         try check(
-            SecItemUpdate(Self.query(host: host) as CFDictionary, update as CFDictionary), "Save private route")
+            SecItemUpdate(try Self.location(host: host, peer: peer) as CFDictionary, update as CFDictionary),
+            "Save private route")
     }
-    public static func restore(host: Bool) throws -> (String, Self)? {
-        var query = query(host: host)
+    public static func restore(host: Bool, peer: String) throws -> (String, Self)? {
+        if let legacy = try read(host: host, peer: nil), legacy.0 == peer { return legacy }
+        return try read(host: host, peer: peer)
+    }
+    private static func read(host: Bool, peer: String?) throws -> (String, Self)? {
+        var query = query(host: host, peer: peer)
         query[kSecReturnData] = true
         var item: CFTypeRef?
         let result = SecItemCopyMatching(query as CFDictionary, &item)
         if result == errSecItemNotFound { return nil }
         try check(result, "Unlock paired device")
         guard let bytes = item as? Data else { throw Failure.invalid("Invalid pairing record") }
-        return try decode(bytes, host: host)
+        let record = try decode(bytes, host: host)
+        guard peer == nil || record.0 == peer else { throw Failure.invalid("Device identity changed.") }
+        return record
     }
     public func matches(_ other: PairSecret) -> Bool { key == other.key && rememberedPeer == other.rememberedPeer }
     public static func revocationNotice(host: Bool) -> Notification.Name { revocation(host: host) }
@@ -178,13 +316,84 @@ public struct PairSecret: Sendable {
         Notification.Name(host ? "Horizon.RemoveViewer" : "Horizon.RemoveMac")
     }
     #if os(macOS)
+        /// A local decision by the owner of an already approved desktop.
+        /// Compare against the grant and settings the sheet actually displayed.
+        @MainActor public func setBackupDisplay(_ backup: UUID?, owner: String) throws {
+            let expected = settings(for: owner)
+            guard HostConsole.access == .desktop, let access = savedAccess,
+                access.matches(self, owner: owner), let primary = expected.display,
+                !expected.usesWorkspace, expected.control, access.enabled || backup == nil
+            else { throw Failure.invalid("Check the saved display and device permissions on this Mac.") }
+            if let backup {
+                guard CGPreflightScreenCaptureAccess() else {
+                    throw Failure.invalid("Allow Screen Recording on this Mac before adding a backup display.")
+                }
+                guard backup == ViewerSettings.phoneWorkspace
+                    ? DisplayPicker.supportsWorkspace : backup == DisplayPicker.builtInBackup(excluding: primary)
+                else { throw Failure.invalid("That display is unavailable. Check Displays and try again.") }
+            }
+            try modifyAccess(owner: owner) { current, settings, _ in
+                guard current == access, settings == expected, HostConsole.access == .desktop else {
+                    throw Failure.invalid("Device access changed. Reopen Devices to review it.")
+                }
+                var updated = access
+                updated.backupDisplay = backup
+                return updated
+            }
+        }
+
+        /// Changing a saved source is a local dashboard action. Never repurpose a
+        /// signature for a different display. The next verified LAN connection
+        /// binds the new source. A paused grant cannot be resumed by this change.
+        public func chooseWorkspace(owner: String) throws {
+            guard DisplayPicker.supportsWorkspace, CGPreflightScreenCaptureAccess() else {
+                throw Failure.invalid("Allow Screen Recording to use Phone Workspace.")
+            }
+            try replaceWithWorkspace(owner: owner)
+        }
+        func replaceWithWorkspace(owner: String) throws {
+            Self.hostWrites.lock()
+            defer { Self.hostWrites.unlock() }
+            guard let peer = rememberedPeer, let (_, current) = try Self.restore(host: true, peer: peer),
+                matches(current), current.record == record, let local = current.record,
+                local.owner == owner, local.settings.fastConnect, local.settings.remote,
+                !local.settings.monitorOnly, !local.settings.usesWorkspace, local.access?.enabled != false
+            else { throw Failure.invalid("Check this device’s saved display and approval.") }
+            var settings = local.settings
+            settings.display = ViewerSettings.phoneWorkspace
+            settings.sound = false
+            settings.voice = false
+            let updated = HostRecord(owner: owner, settings: settings, route: local.route)
+            let update: [CFString: Any] = [kSecValueData: try data(peer: peer, record: updated)]
+            try check(
+                SecItemUpdate(
+                    try Self.location(host: true, peer: peer) as CFDictionary,
+                    update as CFDictionary), "Save phone workspace")
+            if let id = local.access?.id { HealthSharing.revoke(id) }
+        }
+
+        /// The explicit single-display picker is available before a session.
+        /// A confirmed replacement invalidates the key bound to the previous display.
+        public func rememberDisplay(_ id: UUID, owner: String, settings: ViewerSettings, replacing: UUID? = nil)
+            throws
+        {
+            guard let peer = rememberedPeer, let (_, fresh) = try Self.restore(host: true, peer: peer),
+                matches(fresh), fresh.settings(for: owner) == settings, settings.fastConnect,
+                settings.display == replacing, !fresh.remoteAccessOn,
+                replacing == nil ? !fresh.hasBiometricGrant : id != replacing, CGPreflightScreenCaptureAccess()
+            else { throw Failure.invalid("Check the saved device and Screen Recording access.") }
+            var value = settings
+            value.display = id
+            try update(peer: peer, owner: owner, settings: value)
+        }
+
         public static func editSavedViewer(peer: String, preferences: ViewerSettings) throws {
             let owner = try DeviceIdentity.local().fingerprint
-            guard let saved = try restore(host: true), saved.0 == peer,
+            guard let saved = try restore(host: true, peer: peer), saved.0 == peer,
                 saved.1.record?.owner == owner
             else { throw Failure.invalid("Pair again to change access.") }
             let old = saved.1.settings(for: owner)
-            guard !preferences.remote || old.remote,
+            guard preferences.monitorOnly == old.monitorOnly, !preferences.remote || old.remote,
                 preferences.display == nil || preferences.display == old.display,
                 !preferences.control || old.control || MacControlAccess.current == .ready
             else {
@@ -193,13 +402,15 @@ public struct PairSecret: Sendable {
             try saved.1.update(peer: peer, owner: owner, settings: preferences)
         }
     #endif
-    public static func remove(host: Bool) throws {
-        NotificationCenter.default.post(name: revocation(host: host), object: nil)
-        try discard(host: host)
+    public static func remove(host: Bool, peer: String) throws {
+        NotificationCenter.default.post(name: revocation(host: host), object: peer)
+        try discard(host: host, peer: peer)
         UserDefaults.standard.removeObject(forKey: host ? "viewerAddress" : "macAddress")
     }
-    static func discard(host: Bool) throws {
-        let status = SecItemDelete(query(host: host) as CFDictionary)
+    static func discard(host: Bool, peer: String) throws {
+        if host { Self.hostWrites.lock() }
+        defer { if host { Self.hostWrites.unlock() } }
+        let status = SecItemDelete(try location(host: host, peer: peer) as CFDictionary)
         if status != errSecItemNotFound { try check(status, "Remove device") }
     }
 }
@@ -209,7 +420,7 @@ extension PrivateSession {
         guard host, phase == .active, !testing else {
             throw Failure.invalid("Connect to a verified viewer first.")
         }
-        guard updating, let current = try PairSecret.restore(host: true), current.0 == pin,
+        guard updating, let current = try PairSecret.restore(host: true, peer: pin), current.0 == pin,
             current.1.key == pairedKey, !settings.remote || current.1.settings(for: identity.fingerprint).remote
         else {
             throw Failure.invalid("Pair both devices locally before saving access.")
@@ -225,13 +436,15 @@ struct MediaProtection {
     static let publicSize = 1216, encapsulatedSize = 1120
 
     static func binding(_ connection: NWConnection) throws -> Data {
-        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
+        let tls = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
+        let quic = connection.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata
+        guard let metadata = quic?.securityProtocolMetadata ?? tls?.securityProtocolMetadata
         else {
             throw Failure.invalid("Missing TLS metadata")
         }
         let label = "EXPORTER-Horizon-v2"
         let value = label.withCString {
-            sec_protocol_metadata_create_secret(metadata.securityProtocolMetadata, label.utf8.count, $0, 32)
+            sec_protocol_metadata_create_secret(metadata, label.utf8.count, $0, 32)
         }
         guard let value else { throw Failure.invalid("No TLS binding") }
         return Data(value as DispatchData)
@@ -259,7 +472,39 @@ public enum PairStatus: Equatable, Sendable {
     case once, saved, failed
 }
 
+/// Describes the kind of content chosen by the Mac. No display ID, window
+/// title or pixels are included in the offer.
+public enum PairSource: String, Codable, Sendable {
+    case display, window, workspace, monitor
+
+    public func preview(rememberDisplay: Bool, control: Bool, audio: Bool, remote: Bool) -> PairingPreview {
+        PairingPreview(
+            display: self != .window && self != .monitor && rememberDisplay,
+            control: self != .window && self != .monitor && control,
+            audio: self == .display && audio, remote: remote, source: self)
+    }
+
+    /// A saved request needs an explicit answer. A failed or interrupted
+    /// exchange must never silently become consent for a one-time session.
+    public static func mayStart(askedToSave: Bool, response: PairStatus) -> Bool {
+        askedToSave ? response == .saved || response == .once : response == .idle
+    }
+}
+
+/// A preview for both screens. This message cannot grant input, capture or audio.
+public struct PairingPreview: Codable, Equatable, Sendable {
+    public let display, control, audio, remote: Bool
+    public let source: PairSource?
+    public init(display: Bool, control: Bool, audio: Bool, remote: Bool, source: PairSource? = nil) {
+        self.source = source
+        self.display = display
+        self.control = control
+        self.audio = audio
+        self.remote = remote
+    }
+}
+
 enum PairMessage: Codable, Equatable, Sendable {
-    case offer(String, Bool)
-    case decline, stored, commit, confirmed, saved, abort
+    case offer(String, Bool, PairingPreview? = nil)
+    case decline, stored, commit, confirmed, saved, abort, monitorReady
 }

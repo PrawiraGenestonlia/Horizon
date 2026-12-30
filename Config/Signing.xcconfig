@@ -1,4 +1,18 @@
 // A clean checkout builds without any personal signing settings.
 // Tools/config.py generates the optional file from your local .env.
-PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon
+HZ_BASE_ID = org.example.Horizon
+HZ_STORE_MAC_ID = org.example.Horizon.Store
+// Keep simulated transactions and cached products out of the registered Mac app.
+HZ_STORE_DEBUG_ID = org.example.Horizon.StoreSimulation
+HZ_STORE_ENTITLEMENTS = Config/Store.entitlements
+// The same Store target is run locally and archived for Apple. The app
+// wrapper and visible name distinguish the two, while the binary stays Horizon.
+HZ_MAC_NAME_NO = Horizon Development
+HZ_MAC_NAME_YES = Horizon
+HZ_MAC_NAME = $(HZ_MAC_NAME_$(DEPLOYMENT_LOCATION))
+// The Mac, companion and widget use the same team from Local.xcconfig.
+// The separate Ad Hoc packaging job overrides this on the command line.
+CODE_SIGN_STYLE = Automatic
+PRODUCT_BUNDLE_IDENTIFIER = $(HZ_BASE_ID)
+HZ_PHONE_ENTITLEMENTS = Config/Phone.entitlements
 #include? "Local.xcconfig"

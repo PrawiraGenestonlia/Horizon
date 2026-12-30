@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Horizon · Your Mac at home</title>
+<link rel="icon" type="image/png" sizes="128x128" href="../Artwork/Horizon.iconset/icon_128x128.png">
+<meta name="description" content="See how your Mac at home is doing from your iPhone. Monitor health privately and open the desktop when you need it. Coming to the App Store.">
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142539;--muted:#536276;--action:#2357b9;--paper:#fcfdfc;--line:#dbe2eb;--button:#2357b9;--button-label:#ffffff;--tray:#eff3f7;--panel:white;--stage:#eff3f7;--light:#dde8fc;--edge:#ffffffb5}
+@media(prefers-color-scheme:dark){
+ :root{--ink:#f1f6fc;--muted:#adbdd0;--action:#99beff;--paper:#111d2c;--line:#314359;--button:#99beff;--button-label:#111d2c;--tray:#19293d;--panel:#19293d;--stage:#19293d;--light:#253e63;--edge:#ffffff1a}
+}
+body{margin:0;color:var(--ink);background:var(--paper);font:17px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:inherit;text-decoration:none}
+a:hover,summary:hover{color:var(--action)}
+:focus-visible,input:focus-visible+label{outline:3px solid var(--action);outline-offset:4px}
+h1,h2,h3,p,figure,ol{margin:0}
+h1,h2{line-height:1.02;font-weight:730;letter-spacing:-.035em;text-wrap:balance}
+h1{font-size:clamp(3.05rem,5.4vw,4.94rem)}
+h1 span{color:var(--action);display:block}
+h2{font-size:clamp(2rem,3.45vw,3.5rem)}
+article h2,h3{line-height:1.25;font-size:1.25rem;font-weight:700;letter-spacing:-.024em}
+article h2{font-size:1.375rem}
+p{color:var(--muted);text-wrap:pretty}
+.wrap{width:min(89%,1240px);margin-inline:auto}
+section{scroll-margin-top:24px}
+header,nav,.brand,footer .wrap{display:flex;align-items:center}
+header,nav,footer .wrap{flex-wrap:wrap}
+header,footer .wrap{justify-content:space-between;padding-block:22px;gap:16px}
+header{border-bottom:1px solid var(--line)}
+.brand{font-size:1.35rem;letter-spacing:-.045em;font-weight:690;gap:8px}
+.brand img{width:38px;height:38px}
+nav{font-size:.92rem;font-weight:560;gap:clamp(16px,3vw,40px)}
+.cta{display:inline-flex;align-items:center;gap:1em;background:var(--button);color:var(--button-label);padding:13px 22px;border-radius:32px;font-weight:590;box-shadow:0 3px 7px #16120c12}
+.cta:hover{filter:brightness(.94);color:var(--button-label)}
+.hero{display:grid;align-items:center;gap:4%;grid-template-columns:38fr 58fr;padding-block:clamp(54px,6.4vw,98px)}
+.intro>p{font-size:clamp(1.07rem,1.43vw,1.28rem);line-height:1.49;margin:24px 0 28px;max-width:35ch}
+.intro small{display:block;font-size:.85rem;margin-top:14px;color:var(--muted)}
+.tour{text-align:center;min-width:0}
+.switch{display:inline-flex;flex-wrap:wrap;align-items:stretch;max-width:100%;padding:4px;border-radius:28px;background:var(--tray);font-size:.94rem;font-weight:600}
+.switch label{cursor:pointer;display:flex;align-items:center;justify-content:center;flex:auto;min-height:44px;padding:8px 20px;border-radius:24px;line-height:1.6}
+.switch input{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+input:checked+label{background:var(--panel);color:var(--action);box-shadow:0 1px 5px #21170817}
+.stage{margin:20px 0 16px;aspect-ratio:1.42;display:grid;place-items:center;background:var(--stage);border-radius:20px;overflow:hidden;position:relative}
+.stage img{position:absolute;max-height:91%;width:auto;max-width:92%;height:auto;z-index:1;box-shadow:0 14px 36px #18181824,0 1px 3px #18181821;border-radius:12px}
+figcaption{color:var(--muted);font-size:.88rem;min-height:3.1em;padding-inline:6%}
+.narrow{display:none}
+@media(prefers-reduced-motion:no-preference){
+ html{scroll-behavior:smooth}
+ .stage img{animation:show .28s ease-out}
+ @keyframes show{from{transform:translateY(5px)}to{transform:none}}
+}
+.uses{border-top:1px solid var(--line);padding:56px 0 88px;display:grid;grid-template-columns:repeat(3,1fr);gap:5%}
+article svg{width:34px;height:34px;stroke:var(--action);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;margin-bottom:16px}
+article p,li p,details p{margin-top:9px}
+.setup{color:#f1f6fc;background:#111d2c}
+.pair{display:grid;grid-template-columns:1fr 1.18fr;align-items:center;gap:6%;padding-block:76px}
+.sample{display:flex;align-items:center;flex-direction:column;gap:20px;min-width:0}
+.sample .switch{background:#19293d;color:#f1f6fc;max-width:100%}
+.sample .switch label{font-size:clamp(.78rem,1.65vw,.93rem);padding:9px clamp(7px,1.4vw,14px);text-align:center}
+.sample .switch input:checked+label{background:#253e63;color:#99beff}
+.sample .switch input:focus-visible+label{outline-color:#99beff}
+.sample .phone{width:min(80%,268px)}
+.sample .paired,.sample .locked,.sample .monitor{display:none}
+.sample:has(#paired:checked) .paired,.sample:has(#monitor:checked) .monitor,.sample:has(#locked:checked) .locked{display:block}
+.sample figcaption{color:#c4d1e2;padding:0;max-width:32ch;margin:auto}
+.sample b{color:#fff}
+.phone{justify-self:center;width:min(73%,258px);border:5px solid #19293d;outline:1px solid #536276;border-radius:17%/8%;overflow:hidden}
+.phone img{display:block;width:100%;height:auto}
+.steps{max-width:530px}
+ol{padding:0;list-style:none;counter-reset:step}
+li{counter-increment:step;position:relative;padding-left:50px;margin-top:28px}
+li:before{content:counter(step);position:absolute;top:-5px;left:0;display:grid;place-items:center;background:#99beff1a;color:#99beff;border:1px solid #99beff52;width:32px;height:32px;border-radius:50%;font-weight:600}
+li p{color:#c4d1e2}
+.faq{display:grid;grid-template-columns:38fr 58fr;gap:4%;padding-block:92px}
+details a{color:var(--action);text-decoration:underline;text-underline-offset:.2em}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:16px;font-weight:610;list-style:none;padding-block:19px}
+summary::-webkit-details-marker{display:none}
+summary:after{content:"+";color:var(--action);font-size:1.4rem;line-height:1}
+details[open] summary:after{content:"−"}
+details p{margin:0 0 24px;max-width:60ch}
+footer .wrap{border-top:1px solid var(--line);color:var(--muted);font-size:.88rem}
+@media(max-width:940px){
+ .hero,.faq{grid-template-columns:1fr;gap:40px}
+ .intro{text-align:center}
+ .intro>p {margin-inline:auto;max-width:48ch}
+ h1{font-size:clamp(2.45rem,12vw,4rem);max-width:13ch;margin:auto}
+ .tour{width:min(100%,710px);margin:auto}
+ .uses{gap:24px;padding-block:52px}
+ .pair{grid-template-columns:3fr 5fr;gap:5%}
+ .phone{width:min(100%,250px)}
+ .faq{padding-block:64px;gap:14px}
+}
+@media(max-width:680px){
+ body{font-size:1rem}
+ .wrap{width:89%}
+ header{padding-block:14px}
+ .brand{gap:5px;font-size:1.18rem}
+ .brand img{width:32px;height:32px}
+ nav{font-size:.86rem;gap:14px}
+ nav a{display:inline-flex;align-items:center;min-height:44px}
+ .hero{padding-block:42px 30px;gap:36px}
+ .intro>p{margin-block:18px 24px}
+ .stage{border-radius:18px;margin-block:14px;aspect-ratio:.86}
+ .wide{display:none}
+ .narrow{display:block}
+ .stage img{border-radius:6px}
+ .switch{font-size:.86rem}
+ .switch label{padding:9px 14px}
+ figcaption{padding-inline:0}
+ .uses,.pair{grid-template-columns:1fr;gap:30px}
+ .uses{padding:36px 0 48px}
+ article{padding-left:45px;position:relative}
+ article svg{position:absolute;left:0;top:0;width:28px;height:28px}
+ .pair{padding-block:54px;gap:42px}
+ .sample{grid-row:2}
+ .sample .phone{width:min(80%,248px)}
+ .faq{padding-block:52px}
+ footer .wrap{align-items:flex-start;flex-direction:column;gap:10px}
+}
+@media(forced-colors:active){input:checked+label{outline:2px solid ButtonText}}
+</style>
+</head>
+<body id="top">
+<header class="wrap">
+  <a class="brand" href="#top"><img alt="" src="../Artwork/Horizon.iconset/icon_128x128@2x.png">Horizon</a>
+  <nav aria-label="Main"><a href="#setup">Setup</a><a href="/help">Help</a><a href="/privacy">Privacy</a></nav>
+</header>
+<main>
+  <section class="wrap hero" aria-labelledby="title">
+    <div class="intro">
+      <h1 id="title">Your Mac <span>at home.</span></h1>
+      <p>See if your Mac is awake and your apps are still running. Check from your iPhone or iPad, then open the desktop only when you need it.</p>
+      <a class="cta" href="#setup">See Monitor in action <span aria-hidden="true">↓</span></a>
+      <small><a href="/downloads">App Store availability</a> &nbsp; · &nbsp; No Horizon account</small>
+    </div>
+    <figure class="tour" id="tour">
+      <div class="stage">
+        <img class="server narrow" src="dashboard-narrow.png" alt="Compact dashboard showing health, network and power status.">
+        <img class="server wide" src="dashboard.png" alt="Studio MacBook Pro is ready to connect. The display is private.">
+      </div>
+      <figcaption>Check power, health and network activity at a glance. Sample readings.</figcaption>
+    </figure>
+  </section>
+  <section class="wrap uses" aria-label="What you can do">
+    <article>
+      <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M23 19A11 11 0 0 1 9 4a10 10 0 1 0 14 15Z"/><path d="M19 3v8m-4-4h8m1 5v4m-2-2h4"/></svg>
+      <h2>Leave an export running.</h2>
+      <p>Plug in and turn on Keep awake on power. Let the display go dark while your video editor keeps working.</p>
+    </article>
+    <article>
+      <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M2 14h5l4-10 5 20 4-10h6"/></svg>
+      <h2>Catch a full disk early.</h2>
+      <p>Check free space before a backup. Set alerts on the Mac for low storage, high memory pressure or excessive heat.</p>
+    </article>
+    <article>
+      <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="2" y="4" width="24" height="20" rx="4"/><path d="m7 10 4 4-4 4m7 0h6"/></svg>
+      <h2>Check a favorite app.</h2>
+      <p>Check whether an app is still running. See when a check failed and when it passed again.</p>
+    </article>
+  </section>
+  <section class="setup" id="setup">
+    <div class="wrap pair">
+      <figure class="sample">
+        <div class="switch" role="radiogroup" aria-label="Example check-in">
+          <input type="radio" name="sample" id="paired"><label for="paired">Paired</label>
+          <input type="radio" name="sample" id="monitor" checked><label for="monitor">Monitor</label>
+          <input type="radio" name="sample" id="locked"><label for="locked">Locked</label>
+        </div>
+        <div class="phone">
+          <img class="paired" src="paired.png" width="390" height="844" alt="A paired Mac offers Monitor and Open Desktop.">
+          <img class="monitor" src="reading.png" width="390" height="844" alt="The Mac is awake and plugged in. Monitor shows battery, CPU, memory and network status.">
+          <img class="locked" src="iphone.png" width="390" height="844" alt="The Mac is locked. Health readings remain available to this approved phone.">
+        </div>
+        <figcaption aria-live="polite"><span class="paired">Choose Monitor to keep the screen private.</span><span class="monitor">This Mac is awake and connected.</span><span class="locked">This phone can still check health. Desktop access waits for the Mac to be unlocked.</span> Sample readings from a paired Mac.</figcaption>
+      </figure>
+      <div class="steps">
+        <h2>Check in without sharing your screen.</h2>
+        <ol>
+          <li><h3>Pair at home.</h3><p>Connect both devices to the same Wi-Fi. Finish setup on the Mac, then choose Show Code. On your iPhone, tap Scan Mac Code. If the six digits match, choose Monitor only for private check-ins or Monitor &amp; desktop to add screen access. Confirm on both devices.</p></li>
+          <li><h3>Check in.</h3><p>Keep the Mac awake with Horizon running. Tap Monitor on your phone and use Face ID or Touch ID. You can see shared readings while the Mac is locked if your pairing allows it.</p></li>
+          <li><h3>Step in when needed.</h3><p>With desktop access, tap Open Desktop and verify again. The Mac must be awake and unlocked with an approved display. If it locks, sign in at the Mac. If you chose Monitor only, pair again at home to add desktop access.</p></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+  <section class="faq wrap" id="privacy">
+    <h2>You choose what to share.</h2>
+    <div>
+      <details><summary>What does it cost?</summary><p>The planned Mac subscription is $4.99 monthly or $49.99 yearly in the US, with one 14-day trial for eligible subscribers. The iPhone and iPad companion is free. <a href="/help#billing">How plans work</a> · <a href="/downloads">Check availability</a>.</p></details>
+      <details open><summary>Where does my screen go?</summary><p>To the device you approve. Your screen, sound, files and controls are encrypted between your devices. Discovery may use an internet service that sees network addresses and timing. If a direct connection fails and the service is available, Encrypted Fallback lets Cloudflare forward encrypted traffic and see addresses, timing and volume. It starts on for supported devices. Either device can turn it off in Advanced.</p></details>
+      <details><summary>Do I need a VPN?</summary><p>No. Devices shows the Macs and phones you paired. Your other apps keep using their usual connections. Some networks block a direct path, especially over mobile data. On your paired iPhone, open Advanced and tap Run diagnostics. You can test Monitor and Desktop separately there.</p></details>
+      <details><summary>What happens if my Mac locks or sleeps?</summary><p>The display can sleep while the Mac works. Screen control pauses while the Mac is locked. New biometric pairings include health checks while locked. System sleep pauses both. Sign in locally after a restart. When closing the dashboard, choose Keep Running in Menu Bar to stay available. Stopping or unplugging releases the keep-awake request. Keep your MacBook lid open for standard use.</p></details>
+      <details><summary>Does Horizon run my AI agent?</summary><p>You run your preferred tools on the Mac. Horizon lets you see their windows and interact with them. Use Checks to see whether an app is still open. Horizon can’t tell whether an agent finished its work or approve its requests. An open app can still be waiting for your input. Your AI tools determine how prompts are handled.</p></details>
+      <details><summary>Where do I choose what a device can do?</summary><p>On your Mac, open Devices and click Device Settings next to the device. Review Desktop and Health &amp; power, then click Save.</p></details>
+      <details><summary>Where will I get alerts?</summary><p>On the Mac when you enable notifications. Open Monitor for live readings on your phone. A controller with permission can also follow live readings during a desktop session. A phone reminder can prompt you to check again. Live phone alerts require Monitor to be open.</p></details>
+    </div>
+  </section>
+</main>
+<footer><div class="wrap"><a class="brand" href="#top"><img src="../Artwork/Horizon.iconset/icon_128x128@2x.png" alt="">Horizon</a><span>macOS 26 and iOS or iPadOS 26</span><a href="/downloads">Beta availability</a><a href="/help">Get help</a><a href="/privacy">Privacy</a></div></footer>
+</body>
+</html>

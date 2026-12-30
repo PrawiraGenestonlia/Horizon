@@ -3,6 +3,8 @@
 .env.*
 !.env.example
 .envrc
+.dev.vars
+.dev.vars.*
 *.local
 *.xcconfig
 !Config/Signing.xcconfig
@@ -52,3 +54,9 @@ __pycache__/
 /Reports/
 /TESTS.md
 /STATUS.md
+
+# Local Worker development state
+.wrangler/
+
+# Local dependencies for the optional Store service
+node_modules/

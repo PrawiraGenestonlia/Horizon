@@ -23,13 +23,55 @@ struct Request: Identifiable {
     var nearby: NearbyService?
     var standby: RemoteStandby?
     var nextRouteCheck: ContinuousClock.Instant?
+    var directPath: DirectPath?
+    var fallback: FallbackOffer?
+    var chooseSource = false
+    var firstBinding = false
+    var statusOnly = false
+    // Only carried across an authenticated Monitor/Desktop handoff.
+    var afterFallback = false
+    var lastMonitorRetry: ContinuousClock.Instant?
+    var approval: DesktopApproval?
+    var monitorPosition = MonitorPosition()
+    var monitorOpening: MonitorOpening?
+    #if os(macOS)
+        // A handoff accepted during lock cannot become a desktop session on unlock.
+        var restrictToMonitor = false
+        // The app service already authenticated this desktop. Adopt it exactly once.
+        var requiresHandoff = false
+        @MainActor var preferredDisplay: UUID? {
+            guard let primary = secret.settings(for: device.fingerprint).display else { return nil }
+            return standby?.pinnedDisplay
+                ?? DisplayPicker.preferredDisplay(primary, backup: standby?.backupDisplay)
+        }
+        @MainActor var desktopReady: Bool {
+            guard !restrictToMonitor, StandbyAccess.ready,
+                let saved = preferredDisplay else { return false }
+            if saved == ViewerSettings.phoneWorkspace { return DisplayPicker.supportsWorkspace }
+            return DisplayPicker.savedDisplayLabel(saved) != nil
+        }
+        @MainActor var monitorReady: Bool {
+            standby?.saved == true && !firstBinding && secret.remoteAccessOn
+                && secret.statusApproval.map { HealthSharing.permitted($0, access: HostConsole.access) } == true
+        }
+        // Do not show an absent display as ready in the dashboard. Only
+        // allow a known, approved device to request the usual desktop check.
+        @MainActor var canAttemptDesktop: Bool {
+            if desktopReady { return true }
+            guard !restrictToMonitor, monitorReady, StandbyAccess.ready,
+                !secret.settings(for: device.fingerprint).monitorOnly, let display = preferredDisplay
+            else { return false }
+            return DisplayPicker.mayTryDisplayWake(for: display, backup: standby?.backupDisplay)
+        }
+        @MainActor var canAnswer: Bool { desktopReady || monitorReady }
+    #endif
     var remoteEnabled: Bool {
         host ? secret.settings(for: device.fingerprint).remote : secret.acceptsRemote
     }
 }
 
 enum PairRole: String, Identifiable {
-    case host, viewer, manual, remote, rescan
+    case host, newViewer, viewer, manual, rescan
     var id: Self { self }
 }
 
@@ -37,8 +79,9 @@ struct PairSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     let role: PairRole
+    let selectedPeer: String?
     let connect: (Request) -> Void
-    private var host: Bool { role == .host }
+    private var host: Bool { role == .host || role == .newViewer }
     @State private var device: DeviceIdentity?
     @State private var saved: (String, PairSecret)?
     @State private var generated = PairSecret()
@@ -66,32 +109,33 @@ struct PairSheet: View {
         nearby: NearbyService? = nil
     ) {
         guard !finished, !Task.isCancelled else { return }
+        if host && secret.isStored && saved?.0 != peer {
+            issue = "The viewer changed. Select the intended device and try again."
+            return
+        }
         guard peer != local.fingerprint, peer.count == 64, peer.allSatisfy(\.isHexDigit) else {
             issue = "Check the other device’s fingerprint."
             return
         }
-        let routed =
-            role == .remote
-            || (host && nearby == nil && saved?.1.settings(for: local.fingerprint).remote == true && manual
-                && port == 49183)
         guard endpoint != "127.0.0.1" else {
             issue = "Choose another device."
             return
         }
         var value = Request(
             device: local, pin: peer, address: endpoint, host: host, secret: secret, macInitiates: true,
-            port: port, routed: routed, nearby: nearby)
-        if !host && secret.isStored {
-            value.searchDeadline = RecoveryPlan.searchDeadline(routed: routed)
-        }
+            port: port, nearby: nearby)
         if !host && !secret.isStored {
-            if let previous = saved?.1 {
-                guard previous.canRescan(peer: peer) else {
-                    issue =
-                        "This code belongs to a different Mac. To change Macs, cancel and choose Forget Mac in the menu first."
-                    return
+            do {
+                if let (_, previous) = try PairSecret.restore(host: false, peer: peer) {
+                    guard previous.canRescan(peer: peer) else {
+                        issue = "Check this Mac’s pairing."
+                        return
+                    }
+                    value.replacingMac = previous
                 }
-                value.replacingMac = previous
+            } catch {
+                issue = "Couldn’t check saved Macs. Unlock this device and try again."
+                return
             }
             value.scanDeadline = .now.advanced(by: .seconds(manual || role == .manual ? 90 : 38))
         }
@@ -99,9 +143,9 @@ struct PairSheet: View {
             pending = value
             return
         }
-        guard !endpoint.isEmpty, !host || routed || nearby != nil || Nearby.local(endpoint) else {
+        guard !endpoint.isEmpty, !host || nearby != nil || Nearby.local(endpoint) else {
             issue =
-                "Pair on the same local network. Access from another network requires a saved device and a private route."
+                "Join the same Wi-Fi on both devices to pair."
             return
         }
         finished = true
@@ -112,7 +156,7 @@ struct PairSheet: View {
     private func waitForAddress(_ value: Request) async {
         let deadline = value.searchDeadline ?? .now.advanced(by: .seconds(30))
         while !Task.isCancelled && !finished && ContinuousClock.now < deadline {
-            if let ip = Nearby.addresses.first {
+            if let ip = Nearby.pairingAddresses.first {
                 guard !finished && !Task.isCancelled else { return }
                 finished = true
                 connect(
@@ -128,7 +172,7 @@ struct PairSheet: View {
         if !Task.isCancelled && !finished {
             pending = nil
             issue =
-                "No local IPv4 address yet. Join the Mac’s Wi-Fi, check Local Network access for Horizon, then try again."
+                "No local address yet. Join the Mac’s Wi-Fi, check Local Network access for Horizon, then try again."
         }
     }
 
@@ -137,71 +181,90 @@ struct PairSheet: View {
         do {
             let code = try Invitation(scanned: value, expectMac: true)
             guard code.macInitiates, let credential = code.phrase else {
-                issue = "Choose Show Code in the latest Horizon and scan that code."
+                issue = "Choose Show Code on the Mac and scan the new code."
                 return
             }
             start(
                 device, peer: code.pin, secret: try PairSecret(phrase: credential),
-                endpoint: Nearby.addresses.first ?? "")
+                endpoint: Nearby.pairingAddresses.first ?? "")
         } catch { issue = "Choose Show Code on the Mac and hold steady for both parts." }
     }
 
     @ViewBuilder private func hostView(_ local: DeviceIdentity) -> some View {
         if saved == nil {
-            Text(manual ? "Pair manually" : "Pair a device").font(.title.bold())
+            Text(manual ? "Pair manually" : LocalDevice.name).font(.title.bold()).lineLimit(2).minimumScaleFactor(
+                0.75
+            ).privacySensitive()
             if !manual {
-                Text("On your other device, join the same Wi-Fi and tap Scan Mac Code, even if you paired before.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(
+                    "Use Scan Mac Code on your phone or Connect to another Mac on the same Wi‑Fi."
+                )
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if phase == .active {
                     MovingCode(code: optical, pin: local.fingerprint)
                 } else {
                     Label("Code hidden", systemImage: "eye.slash").frame(height: 282)
                 }
                 Label("New code in \(remaining)s", systemImage: "timer").monospacedDigit().foregroundStyle(
-                    .secondary)
-                Text("Hold steady until both parts scan. Keep this code private.").font(.callout)
+                    HorizonStyle.secondaryText)
+                Text("Hold steady until both devices show six digits. Keep this code private.").font(.callout)
                     .foregroundStyle(.secondary)
             }
         } else {
-            PairedDisplays().frame(maxWidth: 206)
+            HorizonBeacon(symbol: "iphone.and.arrow.forward")
             let prefs = saved?.1.settings(for: local.fingerprint) ?? ViewerSettings()
-            Text(prefs.name.isEmpty ? "Ready for your paired device" : "Ready for " + prefs.name).font(
-                .title2.bold())
+            if let saved {
+                Text(
+                    "Ready for "
+                        + TrustedDevice.name(peer: saved.0, settings: prefs, fallback: "your paired device")
+                )
+                .font(.title2.bold()).privacySensitive()
+            }
             if prefs.fastConnect {
                 Label(
-                    prefs.control ? "Quick connect · Control allowed" : "Quick connect · View only",
+                    prefs.control ? "Saved preference · Control" : "Saved preference · View only",
                     systemImage: "lock.fill")
                 if prefs.display != nil {
-                    Text("Your saved display will resume when the viewer connects.").foregroundStyle(.secondary)
+                    #if os(macOS)
+                        if let title = displayName(prefs.display), CGPreflightScreenCaptureAccess() {
+                            Text("You’ll share " + title + " after verification.").foregroundStyle(
+                                .secondary)
+                        } else {
+                            Label(
+                                "The saved display can’t reopen automatically. Choose a display after connecting.",
+                                systemImage: "display"
+                            ).foregroundStyle(HorizonStyle.warning)
+                        }
+                    #endif
                 }
             }
-            if prefs.remote, let address = saved?.1.privateAddress {
-                PrivateAddressRow(address: address)
+            if prefs.remote {
                 Text(
-                    "Choose Connect on the viewer. Keep Wi-Fi on for a nearby connection, even on different networks."
+                    "Tap Connect on your paired device."
                 ).foregroundStyle(.secondary)
             } else {
-                Text("On the same network, open Horizon on the viewer and choose Connect.").foregroundStyle(
+                Text("On the same network, choose Connect on the viewer.").foregroundStyle(
                     .secondary)
             }
         }
-        HStack {
-            ProgressView().controlSize(.small)
-            Text("Looking for your device…").font(.callout)
+        if !manual {
+            PairingSignal(stage: .finding, compact: true, active: issue == nil)
+            Text(saved == nil ? "Waiting for a scan…" : "Looking for your device…").font(.callout).foregroundStyle(
+                .secondary)
         }
         if let networkIssue {
-            Text(networkIssue).foregroundStyle(.orange)
+            Text(networkIssue).foregroundStyle(HorizonStyle.warning)
         } else if seconds >= 15 {
             Text(
                 saved?.1.settings(for: local.fingerprint).remote == true
-                    ? "Keep Horizon open on both devices with Wi-Fi enabled. For a distant viewer, use a reachable private address."
-                    : "Keep Horizon open on both devices. Check Wi-Fi and Local Network access."
+                    ? "Keep both devices on the same Wi-Fi. Tap Connect on your other device."
+                    : "Keep the app open on both devices. Check Wi-Fi and Local Network access."
             )
             .font(.callout).foregroundStyle(.secondary)
         }
-        DisclosureGroup(saved == nil ? "Pair manually instead" : "Connect by address", isExpanded: $manual) {
-            VStack(alignment: .leading, spacing: 10) {
-                if saved == nil {
+        if saved == nil {
+            DisclosureGroup("Advanced", isExpanded: $manual) {
+                VStack(alignment: .leading, spacing: 10) {
                     Text("Mac fingerprint").font(.caption)
                     Text(local.fingerprint).font(.caption.monospaced()).textSelection(.enabled)
                     Text("One-time pairing phrase · Keep private").font(.caption)
@@ -209,35 +272,29 @@ struct PairSheet: View {
                         Text(generated.phrase).font(.caption.monospaced()).privacySensitive()
                     }
                     TextField("Viewer fingerprint", text: $pin)
-                }
-                if saved?.1.settings(for: local.fingerprint).remote == true {
-                    Text(
-                        "For a distant viewer, choose Connect by IP on the viewer. Enter its reachable private IP and port below."
-                    ).font(.callout)
-                } else {
-                    Text("Use the local address and port shown under Connection Details on the viewer.").font(
+                    Text("Use the local address and port shown under Advanced on the other device.").font(
                         .callout)
-                }
-                TextField("Viewer’s private IPv4 address", text: $address)
-                TextField("Port", text: $port)
-                Button("Use Address") {
-                    if let selected = UInt16(port), selected >= 1024 {
-                        start(
-                            local, peer: saved?.0 ?? normalized, secret: credential, endpoint: address,
-                            port: selected)
-                    }
-                }.disabled(address.isEmpty || UInt16(port) ?? 0 < 1024 || (saved == nil && normalized.count != 64))
-            }.textFieldStyle(.roundedBorder).padding(.vertical, 8)
-        }.frame(maxWidth: 410)
-        if saved != nil {
+                    TextField("Viewer’s local address", text: $address)
+                    TextField("Port", text: $port)
+                    Button("Use Address") {
+                        if let selected = UInt16(port), selected >= 1024 {
+                            start(
+                                local, peer: normalized, secret: credential, endpoint: address,
+                                port: selected)
+                        }
+                    }.disabled(address.isEmpty || UInt16(port) ?? 0 < 1024 || normalized.count != 64)
+                }.textFieldStyle(.roundedBorder).padding(.vertical, 8)
+            }.frame(maxWidth: 410)
+        } else {
             Button("Forget Viewer", role: .destructive) { confirmForget = true }
                 .confirmationDialog(
                     "Remove the saved viewer?", isPresented: $confirmForget, titleVisibility: .visible
                 ) {
                     Button("Forget Viewer", role: .destructive) {
                         do {
-                            try PairSecret.remove(host: true)
-                            UserDefaults.standard.removeObject(forKey: "viewerAddress")
+                            guard let saved else { return }
+                            try PairSecret.remove(host: true, peer: saved.0)
+                            TrustedDevice.clear(TrustedDevice.tag(saved.0, host: true))
                             dismiss()
                         } catch { issue = String(describing: error) }
                     }
@@ -254,25 +311,23 @@ struct PairSheet: View {
             }
             Text(pending.secret.isStored ? "Waiting for the network" : "Code scanned").font(.title2.bold())
             Text(
-                "Keep Horizon open while Wi-Fi connects. Check that both devices are on the same network and Horizon has Local Network access."
+                "Keep the app open while Wi-Fi connects. Check that both devices are on the same network and allow Local Network access."
             ).foregroundStyle(.secondary)
-        } else if role == .remote, let saved, saved.1.acceptsRemote {
-            RemoteRoute { ip in start(local, peer: saved.0, secret: saved.1, endpoint: ip) }
         } else if manual || role == .manual {
             Text("Enter details from your Mac").font(.headline)
-            Text("On your Mac, choose Show Code, then Pair manually instead.").foregroundStyle(.secondary)
+            Text("On your Mac, choose Show Code, then Advanced.").foregroundStyle(.secondary)
             TextField("Mac fingerprint", text: $pin, axis: .vertical)
             SecureField("Mac pairing phrase", text: $phrase)
             Button("Connect") {
                 do {
                     start(
                         local, peer: normalized, secret: try PairSecret(phrase: phrase),
-                        endpoint: Nearby.addresses.first ?? "")
+                        endpoint: Nearby.pairingAddresses.first ?? "")
                 } catch { issue = "Check the 48-character phrase, including case." }
-            }.buttonStyle(.borderedProminent).controlSize(.large)
+            }.horizonProminent().controlSize(.large)
         } else {
             ScanSheet(receive: scanned).id(scannerID).frame(maxWidth: 410)
-            Button("Enter Details Manually") { manual = true }
+            Menu("Advanced") { Button("Pair Manually") { manual = true } }
         }
     }
 
@@ -290,13 +345,13 @@ struct PairSheet: View {
                             scannerID = UUID()
                             attempt = UUID()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .horizonProminent()
                     } else if role == .viewer, saved != nil {
                         ProgressView()
                     } else if let device {
                         if host { hostView(device) } else { viewerView(device) }
                     } else {
-                        ProgressView("Opening Horizon…")
+                        ProgressView("Getting ready…")
                         Text("Check for a Keychain prompt if this takes a moment.").font(.caption).foregroundStyle(
                             .secondary)
                     }
@@ -306,8 +361,8 @@ struct PairSheet: View {
             .background(HorizonBackdrop().ignoresSafeArea())
             .navigationTitle(
                 host
-                    ? "Share This Mac"
-                    : role == .remote ? "Remote access" : role == .manual ? "Pair manually" : "Scan Mac Code"
+                    ? (saved == nil ? "Pair a Device" : "Share This Mac")
+                    : role == .manual ? "Pair manually" : "Scan Mac Code"
             )
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .textFieldStyle(.roundedBorder).autocorrectionDisabled()
@@ -316,7 +371,7 @@ struct PairSheet: View {
             #endif
         }
         #if os(macOS)
-            .frame(width: 500, height: 595)
+            .frame(width: 500, height: 640)
         #endif
         .task(id: pending?.id) { if let pending { await waitForAddress(pending) } }
         .onChange(of: manual) { _, _ in
@@ -352,33 +407,30 @@ struct PairSheet: View {
         .task(id: attempt) {
             do {
                 let sharing = host
+                let target = role == .host ? selectedPeer : nil
                 let (local, known) = try await Task.detached(priority: .userInitiated) {
-                    (try DeviceIdentity.local(), try PairSecret.restore(host: sharing))
+                    (
+                        try DeviceIdentity.local(),
+                        try target.flatMap { try PairSecret.restore(host: sharing, peer: $0) }
+                    )
                 }.value
                 try Task.checkCancellation()
-                saved = known
-                device = local
-                if !sharing {
-                    if role == .remote {
-                        guard known?.1.acceptsRemote == true else {
-                            issue = "Pair locally and allow remote access first."
-                            return
-                        }
-                    } else if role == .viewer, known != nil {
-                        // The record changed while this sheet was opening.
-                        dismiss()
-                    }
+                guard role != .host || known != nil else {
+                    issue = "This pairing was removed. Pair again on the same network."
                     return
                 }
-                if known?.1.settings(for: local.fingerprint).remote == true {
-                    port = "49183"
-                    address = known?.1.lastRoute ?? ""
-                }
+                saved = known
+                device = local
+                guard sharing else { return }
                 networkIssue = nil
                 seconds = 0
                 let timed = known == nil && !manual
                 let deadline = ContinuousClock.now.advanced(by: .seconds(120))
                 var previous: (ViewerBrowser, PairSecret, ContinuousClock.Instant)?
+                #if os(macOS)
+                    let signal = WaitingSignal()
+                    defer { signal.stop() }
+                #endif
                 var current = ViewerBrowser(secret: credential, mac: local.fingerprint)
                 defer {
                     current.stop()
@@ -387,6 +439,11 @@ struct PairSheet: View {
                 var refresh = ContinuousClock.now.advanced(by: .seconds(30))
                 while !finished && !Task.isCancelled && ContinuousClock.now < deadline {
                     let now = ContinuousClock.now
+                    #if os(macOS)
+                        if let known {
+                            signal.refresh(known.1, nearby: known.1.settings(for: local.fingerprint).remote)
+                        }
+                    #endif
                     if let old = previous, old.2 <= now {
                         old.0.stop()
                         previous = nil
@@ -422,7 +479,7 @@ struct PairSheet: View {
                     }
                     networkIssue = current.error
                     if current.match != nil {
-                        networkIssue = "Device found. Bring Horizon to the front to continue."
+                        networkIssue = "Device found. Bring this app to the front to continue."
                     } else if seconds >= 12, known == nil, !manual, networkIssue == nil {
                         networkIssue = "If the phone is waiting for your Mac, tap Scan Mac Code on the phone."
                     }
@@ -431,7 +488,12 @@ struct PairSheet: View {
                     if timed { remaining = min(30, Int(now.duration(to: refresh).components.seconds) + 1) }
                     try await Task.sleep(for: .milliseconds(220))
                 }
-                if !finished && !Task.isCancelled { issue = "The invitation expired. Try again for a new code." }
+                if !finished && !Task.isCancelled {
+                    issue =
+                        known == nil
+                        ? "The invitation expired. Try again for a new code."
+                        : "No response from this device. Tap Connect on your viewer, then try again."
+                }
             } catch is CancellationError {} catch { issue = String(describing: error) }
         }
     }
@@ -452,51 +514,154 @@ private struct MovingCode: View {
     }
 }
 
-private struct RemoteRoute: View {
-    let select: (String) -> Void
-    @State private var routes = [String]()
-    var body: some View {
-        Label("Private connection", systemImage: "lock.shield").font(.title2.bold())
-        Text(
-            "Use a private IP the Mac can reach. On the Mac, choose Start Sharing, then Connect by address. For nearby devices, go back and choose Connect instead."
-        ).foregroundStyle(.secondary)
-        ForEach(routes, id: \.self) { ip in
-            Button("Use \(ip)") { select(ip) }.buttonStyle(.borderedProminent).controlSize(.large)
-        }
-        if routes.isEmpty { ProgressView("Waiting for a private network…") }
-        Text("Horizon provides no relay. Your VPN provider may route traffic through its own servers.").font(
-            .footnote
-        ).foregroundStyle(.secondary)
-            .task {
-                while !Task.isCancelled {
-                    routes = Array(Set(Nearby.tunnelAddresses + Nearby.addresses)).sorted()
-                    try? await Task.sleep(for: .seconds(1))
-                }
-            }
-    }
-}
-
 /// A retry always builds a new authenticated connection. Never reuse inputs,
 /// audio grants or open capture objects from a lost session.
 struct RecoverConnection: View {
+    @State private var discoveryStatus: String?
     let previous: Request
+    var manage: (() -> Void)? = nil
     let complete: (Request?, String?) -> Void
     var body: some View {
-        RecoveryStatus(request: previous, verifying: false, cancel: { complete(nil, nil) })
-            .task { await retry() }
-            .onReceive(NotificationCenter.default.publisher(for: PairSecret.revocationNotice(host: previous.host)))
-        { _ in complete(nil, nil) }
-            #if os(macOS)
-                .onReceive(
-                    NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
-                ) { _ in complete(nil, nil) }
-                .onReceive(
-                    NSWorkspace.shared.notificationCenter.publisher(
-                        for: NSWorkspace.sessionDidResignActiveNotification)
-                ) { _ in complete(nil, nil) }
-            #endif
+        RecoveryStatus(
+            request: previous, verifying: false, discoveryStatus: discoveryStatus, manage: manage,
+            cancel: { complete(nil, nil) }
+        )
+        .task { await search.retry() }
+        #if os(macOS)
+            .task { await search.internetStandby() }
+        #endif
+        .onReceive(NotificationCenter.default.publisher(for: PairSecret.revocationNotice(host: previous.host))) {
+            notice in
+            if let peer = notice.object as? String, peer != previous.pin { return }
+            complete(nil, nil)
+        }
+        #if os(macOS)
+            .onReceive(
+                NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
+            ) { _ in
+                // Home owns suspension for open-ended grants, including wake and re-authentication.
+                if previous.standby?.whileOpen != true { complete(nil, nil) }
+            }
+            .onReceive(
+                NSWorkspace.shared.notificationCenter.publisher(
+                    for: NSWorkspace.sessionDidResignActiveNotification)
+            ) { _ in
+                // Home owns suspension for open-ended grants, including wake and re-authentication.
+                if previous.standby?.whileOpen != true { complete(nil, nil) }
+            }
+        #endif
     }
-    private func retry() async {
+    private var search: ConnectionSearch {
+        ConnectionSearch(previous: previous, update: { discoveryStatus = $0 }, complete: complete)
+    }
+}
+
+/// Discovery is shared by the application host and the interactive recovery UI.
+/// No window, scene or view task is required to wait for a saved viewer.
+@MainActor struct ConnectionSearch {
+    let previous: Request
+    var listening = false
+    var update: (String?) -> Void = { _ in }
+    var discoveryIssue: (String?) -> Void = { _ in }
+    var heartbeat: (Duration) -> Void = { _ in }
+    let complete: (Request?, String?) -> Void
+
+    #if os(macOS)
+        func internetStandby() async {
+            guard InternetDiscovery.configured, previous.host, previous.remoteEnabled, let gate = previous.standby
+            else { return }
+            // Keep the waiting loop responsive in an inactive window. This activity
+            // explicitly allows normal idle system sleep and ends with the grant.
+            let activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiatedAllowingIdleSystemSleep],
+                reason: "Answer trusted devices")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            var parking = InternetDiscovery.WaitingRoutes()
+            var retry = InternetDiscovery.StandbyRetry()
+            var checkOffer = false
+            while !Task.isCancelled, gate.available {
+                heartbeat(.zero)
+                guard previous.canAnswer else {
+                    update(nil)
+                    try? await Task.sleep(for: .seconds(1))
+                    continue
+                }
+                do {
+                    // The waiting room signals both existing and new offers.
+                    // Opening a listener no longer needs a separate empty poll.
+                    let route = parking.next()
+                    let lookup = checkOffer || route == .poll || !InternetDiscovery.canWaitForRequest
+                    checkOffer = true
+                    let path = lookup
+                        ? try await InternetDiscovery.checkHost(
+                            pair: previous.secret, identity: previous.device, peer: previous.pin, gate: gate,
+                            checking: { update("Request received. Checking the direct connection…") })
+                        : nil
+                    guard let path else {
+                        discoveryIssue(nil)
+                        update(nil)
+                        guard gate.available, previous.canAnswer else { continue }
+                        if route != .poll {
+                            let began = ContinuousClock.now
+                            do {
+                                try await InternetDiscovery.waitForRequest(pair: previous.secret, route: route) {
+                                    heartbeat(.zero)
+                                    return gate.available && previous.canAnswer && FallbackOffer.enabled
+                                }
+                                parking = InternetDiscovery.WaitingRoutes()
+                                retry.answered()
+                                // Bound retries for a stale or repeatedly signalled offer.
+                                try await Task.sleep(for: .milliseconds(250))
+                            } catch {
+                                try Task.checkCancellation()
+                                if InternetDiscovery.isOverloaded(error) { throw error }
+                                parking.failed(route, listening: began.duration(to: .now))
+                                retry.answered()
+                                heartbeat(.zero)
+                                try await Task.sleep(for: .seconds(1))
+                            }
+                        } else {
+                            retry.answered()
+                            try await Task.sleep(for: .seconds(6))
+                        }
+                        continue
+                    }
+                    discoveryIssue(nil)
+                    update("Connecting…")
+                    let direct: DirectPath?
+                    let fallback: FallbackOffer?
+                    switch path {
+                    case .direct(let link):
+                        direct = link
+                        fallback = nil
+                        // The viewer releases its probe socket and binds the QUIC listener.
+                        try? await Task.sleep(for: .milliseconds(450))
+                    case .fallback(let offer):
+                        direct = nil
+                        fallback = offer
+                    }
+                    guard !Task.isCancelled, gate.available else { return }
+                    guard previous.canAnswer else { continue }
+                    let deadline = gate.connectionDeadline(until: RecoveryPlan.deadline(remote: true))
+                    complete(
+                        Request(
+                            device: previous.device, pin: previous.pin,
+                            address: previous.secret.privateAddress ?? "", host: true, secret: previous.secret,
+                            macInitiates: true, recoveryDeadline: deadline, standby: gate, directPath: direct,
+                            fallback: fallback), nil)
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let delay = retry.wait(after: error)
+                    heartbeat(delay)
+                    discoveryIssue(InternetDiscovery.hostExplanation(error))
+                    update(InternetDiscovery.hostExplanation(error))
+                    try? await Task.sleep(for: delay)
+                }
+            }
+        }
+    #endif
+    func retry() async {
         let deadline =
             previous.searchDeadline ?? previous.recoveryDeadline
             ?? RecoveryPlan.deadline(remote: previous.remoteEnabled)
@@ -504,7 +669,7 @@ struct RecoverConnection: View {
             if !previous.host, let scan = previous.scanDeadline, !previous.secret.isStored {
                 while !Task.isCancelled && ContinuousClock.now < scan {
                     try await Task.sleep(for: .milliseconds(500))
-                    if let ip = Nearby.addresses.first {
+                    if let ip = Nearby.pairingAddresses.first {
                         complete(
                             Request(
                                 device: previous.device, pin: previous.pin, address: ip, host: false,
@@ -517,13 +682,15 @@ struct RecoverConnection: View {
                 return
             }
             func canSearch() -> Bool {
-                previous.standby?.canDiscover(until: deadline) ?? (ContinuousClock.now < deadline)
+                (listening && previous.firstBinding)
+                    || (previous.standby?.canDiscover(until: deadline) ?? (ContinuousClock.now < deadline))
             }
             guard canSearch() else {
                 complete(nil, "The reconnect window ended. Choose Connect to start again.")
                 return
             }
-            guard let saved = try PairSecret.restore(host: previous.host), saved.0 == previous.pin,
+            guard let saved = try PairSecret.restore(host: previous.host, peer: previous.pin),
+                saved.0 == previous.pin,
                 saved.1.matches(previous.secret),
                 !previous.host || saved.1.settings(for: previous.device.fingerprint).fastConnect
             else {
@@ -536,7 +703,7 @@ struct RecoverConnection: View {
                         saved.1, peer: saved.0,
                         settings: saved.1.settings(for: previous.device.fingerprint))
                 else {
-                    complete(nil, "Remote standby ended. Set it up on the Mac again.")
+                    complete(nil, "Check this device’s approval on your Mac.")
                     return
                 }
             }
@@ -544,14 +711,26 @@ struct RecoverConnection: View {
                 previous.host
                     ? ViewerBrowser(
                         secret: saved.1, mac: previous.device.fingerprint,
-                        preferNearby: previous.nearby == nil && previous.address != saved.1.privateAddress) : nil
+                        preferNearby: !previous.firstBinding && previous.nearby == nil
+                            && previous.address != saved.1.privateAddress) : nil
             }
+            #if os(macOS)
+                let signal = WaitingSignal()
+                defer { signal.stop() }
+            #endif
             var browser = startBrowser()
             var refresh = ContinuousClock.now.advanced(by: .seconds(50))
             defer { browser?.stop() }
             try await Task.sleep(for: .milliseconds(previous.host ? 900 : 400))
             while !Task.isCancelled && canSearch() {
                 let now = ContinuousClock.now
+                #if os(macOS)
+                    if previous.host && (previous.standby == nil || previous.canAnswer) {
+                        signal.refresh(saved.1, nearby: previous.remoteEnabled)
+                    } else {
+                        signal.stop()
+                    }
+                #endif
                 if previous.host && now >= refresh {
                     browser?.stop()
                     browser = startBrowser()
@@ -559,7 +738,7 @@ struct RecoverConnection: View {
                 }
                 let remaining = Int(now.duration(to: deadline).components.seconds) + 1
                 if let standby = previous.standby, !standby.available {
-                    complete(nil, "Remote standby ended.")
+                    complete(nil, "This device’s approval ended.")
                     return
                 }
                 var address: String?
@@ -569,12 +748,17 @@ struct RecoverConnection: View {
                 let allowsRoute =
                     previous.host
                     ? saved.1.settings(for: previous.device.fingerprint).remote : saved.1.acceptsRemote
-                if let reply = browser?.match, reply.pin == previous.pin {
+                if let reply = browser?.match, reply.pin == previous.pin,
+                    !previous.firstBinding || reply.nearby == nil
+                {
                     address = reply.address
                     port = reply.port
                     nearby = reply.nearby
+                } else if previous.firstBinding {
+                    try await Task.sleep(for: .milliseconds(400))
+                    continue
                 } else if !previous.host && allowsRoute {
-                    address = Nearby.addresses.first ?? saved.1.privateAddress
+                    address = Nearby.pairingAddresses.first ?? saved.1.privateAddress
                 } else if let standby = previous.standby {
                     if standby.useSavedRoute, now >= (previous.nextRouteCheck ?? now), let last = saved.1.lastRoute
                     {
@@ -589,7 +773,7 @@ struct RecoverConnection: View {
                     address = last
                     routed = true
                 } else if !previous.host {
-                    address = Nearby.addresses.first
+                    address = Nearby.pairingAddresses.first
                 }
                 if let address {
                     complete(
@@ -597,10 +781,16 @@ struct RecoverConnection: View {
                             device: previous.device, pin: saved.0, address: address, host: previous.host,
                             secret: saved.1, macInitiates: true, port: port, routed: routed,
                             recoveryDeadline: previous.searchDeadline == nil
-                                ? previous.standby?.connectionDeadline(until: deadline, now: now) ?? deadline
+                                ? previous.standby?.connectionDeadline(until: deadline, now: now)
+                                    ?? (previous.firstBinding
+                                        ? RecoveryPlan.deadline(remote: false, now: now) : deadline)
                                 : nil,
                             searchDeadline: previous.searchDeadline, nearby: nearby, standby: previous.standby,
-                            nextRouteCheck: routed ? now.advanced(by: .seconds(20)) : previous.nextRouteCheck), nil
+                            nextRouteCheck: routed ? now.advanced(by: .seconds(20)) : previous.nextRouteCheck,
+                            firstBinding: previous.firstBinding, statusOnly: previous.statusOnly,
+                            lastMonitorRetry: previous.lastMonitorRetry, monitorPosition: previous.monitorPosition,
+                            monitorOpening: previous.monitorOpening),
+                        nil
                     )
                     return
                 }
@@ -610,8 +800,8 @@ struct RecoverConnection: View {
                 complete(
                     nil,
                     previous.standby != nil
-                        ? "Remote standby ended."
-                        : "No direct route found. Move closer with Wi-Fi on or restore the private network."
+                        ? "This device’s approval ended."
+                        : "Couldn’t reconnect. Keep the Mac awake and signed in, then try Monitor."
                 )
             }
         } catch is CancellationError {} catch { complete(nil, "Unlock your device and reconnect.") }

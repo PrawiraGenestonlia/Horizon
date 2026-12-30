@@ -4,69 +4,202 @@ import SwiftUI
     import HorizonKit
 #endif
 
-// Keep the same view while discovery, authentication and display setup advance.
-// A saved Mac can still require manual confirmation. Show those digits only
-// on request, so a quick approval never briefly exposes them.
+// One destination stays in view as the saved session advances. Keep the
+// verification code offscreen unless the Mac is still waiting after two seconds.
 struct SavedConnectionProgress: View {
+    let macName: String
     let deadline: ContinuousClock.Instant?
     let code: String?
+    let verifying: Bool
     let displayPending: Bool
     let hint: String?
+    var discovery: DiscoveryStep?
+    var monitor = false
     let cancel: () -> Void
-    @State private var showCode = false
-    @State private var needsHelp = false
+    @State private var stableCode: String?
+    @State private var waitingForDisplay = false
+    @State private var slowSearch = false
+
+    private var compare: Bool { !displayPending && code != nil && code == stableCode }
+    private var searching: Bool { !verifying && !displayPending && !compare }
+    private var status: String {
+        if displayPending { return waitingForDisplay ? "Waiting for the display…" : "Opening desktop…" }
+        if compare { return "Compare the code on your Mac" }
+        if verifying { return "Verifying your Mac…" }
+        if discovery?.failure != nil { return "Checking nearby…" }
+        if case .retry(let status) = discovery { return status }
+        if discovery == .retryingLink { return "Reconnecting…" }
+        if discovery?.foundMac == true { return "Securing connection…" }
+        if discovery == nil, let hint { return hint }
+        if slowSearch { return "Waiting for your Mac…" }
+        return "Connecting…"
+    }
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 18) {
-                HorizonSymbol(symbol: "display", size: 64)
-                Text("Connecting to your Mac").font(.title2.bold())
-                ProgressView().controlSize(.regular)
-                VStack(spacing: 8) {
-                    if let hint {
-                        Text(hint).foregroundStyle(.orange)
-                    } else if needsHelp && displayPending {
-                        Text("Choose a display on your Mac if prompted.")
-                    } else if needsHelp, let code {
-                        if showCode {
-                            Text(String(code.prefix(3)) + " " + String(code.suffix(3)))
-                                .font(.largeTitle.bold().monospacedDigit()).foregroundStyle(.primary)
-                                .privacySensitive().accessibilityLabel(
-                                    code.map(String.init).joined(separator: " "))
-                            Text("Approve on the Mac only if the numbers match.")
-                        } else {
-                            Button("Compare Codes", systemImage: "number.square") { showCode = true }
-                                .frame(minHeight: 44)
-                        }
-                    } else if needsHelp, let deadline {
-                        SearchCountdown(end: deadline)
-                        Text("Check that Horizon is sharing or in standby on your Mac.")
-                    }
-                }.font(.callout).foregroundStyle(.secondary).frame(minHeight: 54)
-                Button("Cancel", role: .cancel, action: cancel).frame(minHeight: 44)
-                    .keyboardShortcut(.escape, modifiers: [])
+        ConnectionScene(
+            name: macName, status: status, active: !compare && !waitingForDisplay,
+            searchEnd: searching ? deadline : nil, monitor: monitor, discovery: discovery, cancel: cancel
+        ) {
+            if compare, let code {
+                Text(String(code.prefix(3)) + " " + String(code.suffix(3)))
+                    .font(.largeTitle.bold().monospacedDigit())
+                    .privacySensitive().accessibilityLabel(code.map(String.init).joined(separator: " "))
+                Text("Approve only if the numbers match.")
+            } else if slowSearch && searching && discovery?.foundMac != true && discovery?.failure == nil {
+                Text(
+                    monitor
+                        ? "Monitor works while your Mac is awake, even with the screen locked."
+                        : "The display can sleep. If your Mac is locked, use Monitor or unlock the Mac to control it."
+                )
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else if monitor {
+                Label("Monitor only · Screen private", systemImage: "lock.fill").foregroundStyle(.secondary)
             }
-            .multilineTextAlignment(.center).frame(maxWidth: 345).padding(24).frame(maxWidth: .infinity)
         }
-        .scrollBounceBehavior(.basedOnSize).defaultScrollAnchor(.center, for: .alignment)
-        .background(HorizonBackdrop().ignoresSafeArea())
-        .task {
+        .task(id: code) {
+            stableCode = nil
+            guard let code else { return }
             try? await Task.sleep(for: .seconds(2))
-            if !Task.isCancelled { needsHelp = true }
+            if !Task.isCancelled { stableCode = code }
         }
+        .task(id: displayPending) {
+            waitingForDisplay = false
+            guard displayPending else { return }
+            try? await Task.sleep(for: .seconds(2))
+            if !Task.isCancelled { waitingForDisplay = true }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { slowSearch = true }
+        }
+    }
+}
+
+private struct ConnectionScene<Detail: View>: View {
+    let name: String
+    let status: String
+    var active = true
+    var searchEnd: ContinuousClock.Instant?
+    var monitor = false
+    var discovery: DiscoveryStep?
+    let cancel: () -> Void
+    @ViewBuilder let detail: Detail
+    @State private var showingHelp = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.dynamicTypeSize) private var textSize
+    #if os(iOS)
+        @Environment(\.verticalSizeClass) private var heightClass
+    #endif
+
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var palette: HorizonStyle {
+        HorizonStyle(dark: scheme == .dark, increasedContrast: contrast == .increased)
+    }
+    private var compact: Bool {
+        #if os(iOS)
+            textSize.isAccessibilitySize || heightClass == .compact
+        #else
+            textSize.isAccessibilitySize
+        #endif
+    }
+    private var title: String {
+        // Keep the product suffix together when a long name wraps.
+        guard !textSize.isAccessibilitySize,
+            let model = ["MacBook Pro", "MacBook Air", "Mac mini", "Mac Studio", "Mac Pro"].first(where: {
+                name.hasSuffix($0)
+            })
+        else { return name }
+        return String(name.dropLast(model.count)) + model.replacingOccurrences(of: " ", with: "\u{a0}")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Spacer()
+                if let searchEnd {
+                    Button {
+                        showingHelp = true
+                    } label: {
+                        Image(systemName: "questionmark").font(.system(size: 18, weight: .semibold))
+                            .frame(width: 44, height: 44).contentShape(Circle())
+                    }
+                    .buttonStyle(.plain).horizonGlass(interactive: true)
+                    .accessibilityLabel("Connection Help").help("Connection Help")
+                    .sheet(isPresented: $showingHelp) {
+                        RouteGuide(paired: true, state: .searching, deadline: searchEnd, monitor: monitor,
+                            milestone: discovery.map(SupportSummary.Milestone.init))
+                    }
+                }
+            }
+            .frame(height: 44).padding(.horizontal, 22).padding(.top, 10)
+            ScrollView {
+                VStack(spacing: 0) {
+                    if !compact {
+                        DevicePortrait(mac: name, reveal: true).frame(maxWidth: 240)
+                            .padding(.bottom, 24)
+                    }
+                    Text(title)
+                        .font(.title.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader).privacySensitive()
+                        .padding(.horizontal, 22)
+                    HStack(spacing: 10) {
+                        if active && compact { ProgressView().controlSize(.small).accessibilityHidden(true) }
+                        Text(status)
+                            .contentTransition(reduced ? .identity : .opacity)
+                            .animation(reduced ? nil : .easeOut(duration: 0.14), value: status)
+                    }
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 22).padding(.top, 12)
+
+                    if !compact {
+                        if active {
+                            ConnectionSweep().padding(.top, 16)
+                        } else {
+                            Color.clear.frame(height: 32).accessibilityHidden(true)
+                        }
+                    }
+                    VStack(spacing: 12) { detail }
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 24).padding(.top, 14)
+                }
+                .padding(.vertical, compact ? 6 : 28)
+                .frame(maxWidth: 460).frame(maxWidth: .infinity)
+            }
+            .defaultScrollAnchor(.center, for: .alignment)
+            .scrollBounceBehavior(.basedOnSize)
+            Button(role: .cancel, action: cancel) {
+                Text("Cancel").font(.body.weight(.semibold)).padding(.horizontal, 32).padding(.vertical, 5)
+                    .frame(minWidth: 146, minHeight: 50).contentShape(Capsule())
+            }
+            .buttonStyle(.plain).horizonGlass(interactive: true)
+            .keyboardShortcut(.escape, modifiers: [])
+            .padding(.top, 8).padding(.bottom, compact ? 10 : 30)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .multilineTextAlignment(.center)
+        .foregroundStyle(palette.ink, palette.secondary)
+        .background(palette.background.ignoresSafeArea())
     }
 }
 
 struct SearchCountdown: View {
     let end: ContinuousClock.Instant
+    var matched = false
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let left = ContinuousClock.now.duration(to: end)
             let seconds = max(0, left.components.seconds + (left.components.attoseconds > 0 ? 1 : 0))
-            Label("Searching · \(seconds)s left", systemImage: "antenna.radiowaves.left.and.right")
-                .font(.subheadline.weight(.medium)).monospacedDigit()
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(.thinMaterial, in: Capsule())
+            Label(
+                matched ? "\(seconds)s remaining" : "Searching · \(seconds)s left",
+                systemImage: matched ? "clock" : "antenna.radiowaves.left.and.right"
+            )
+            .font(.subheadline.weight(.medium)).monospacedDigit()
+            .padding(.horizontal, 14).padding(.vertical, 8)
+            .background(.thinMaterial, in: Capsule())
         }
     }
 }
@@ -74,68 +207,109 @@ struct SearchCountdown: View {
 struct RecoveryStatus: View {
     let request: Request
     let verifying: Bool
+    var discoveryStatus: String?
     var paused = false
+    var replace: (() -> Void)? = nil
+    var manage: (() -> Void)? = nil
     let cancel: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var headline: String {
         if request.scanDeadline != nil { return "Waiting for Wi-Fi" }
-        if paused { return "Standby paused" }
-        if request.standby?.whileOpen == true { return "Ready to connect" }
-        if let gate = request.standby { return gate.automatic ? "Auto standby" : "Remote standby" }
+        if paused { return "Access paused" }
+        if request.standby != nil { return "Connecting securely" }
         return "Reconnecting"
     }
     private var detail: String {
-        if paused { return "Standby resumes when this Mac is awake and unlocked. Your screen is private." }
-        if let standby = request.standby {
-            if verifying { return "Verifying the paired viewer. Enter the passphrase on that device." }
-            if standby.whileOpen {
-                let name = request.secret.settings(for: request.device.fingerprint).name
-                let viewer = name.isEmpty ? "your paired device" : name
-                let route =
-                    standby.localOnly
-                    ? "Join the same Wi-Fi."
-                    : standby.useSavedRoute ? "Nearby or on the saved private route." : "Keep Wi-Fi on nearby."
-                return "On \(viewer), tap Connect and enter your master passphrase. \(route)"
-            }
-            return standby.useSavedRoute
-                ? "Waiting nearby and checking the saved private route. Your screen is private."
-                : "Waiting for your paired device nearby. Your screen is private."
+        if paused {
+            return "Keep the saved display connected and unlock this Mac to resume. Your screen is private."
         }
-        if verifying { return "Verifying your saved connection…" }
+        if let standby = request.standby {
+            if verifying { return "Finish unlocking on your paired device." }
+            if discoveryStatus != nil { return "Waiting for a secure connection." }
+            let viewer = TrustedDevice.name(
+                peer: request.pin, settings: request.secret.settings(for: request.device.fingerprint),
+                fallback: "your paired device")
+            return standby.localOnly
+                ? "Join the same Wi-Fi and tap Connect on \(viewer)."
+                : "Tap Connect on \(viewer) to start sharing."
+        }
+        if verifying { return "Checking the connection and waiting for the display. Input is paused." }
         if !request.host, request.searchDeadline != nil {
             return "Checking for your Mac again on the current network."
         }
-        if !request.host, request.remoteEnabled {
-            return
-                "Keep Wi-Fi on. If your Mac is on Horizon’s home screen, choose Start Sharing or Remote Standby there."
-        }
-        if request.remoteEnabled {
-            return "Keep Wi-Fi on and Horizon open. Nearby devices can reconnect without joining the same Wi-Fi."
-        }
-        return "Keep Horizon open on both devices and join the same Wi-Fi."
+        if request.remoteEnabled { return "Keep your Mac awake and signed in. If it’s locked, open Monitor." }
+        return "Keep the app open on both devices and join the same Wi-Fi."
     }
 
     var body: some View {
+        if !request.host, request.secret.isStored, request.scanDeadline == nil, !paused {
+            ConnectionScene(
+                name: TrustedDevice(peer: request.pin, key: request.secret, settings: nil).title,
+                status: verifying ? "Verifying your Mac…" : "Reconnecting…",
+                searchEnd: request.searchDeadline ?? request.recoveryDeadline,
+                monitor: request.statusOnly, cancel: cancel
+            ) {
+                Label(
+                    request.statusOnly ? "Monitor only · Screen private" : "Control paused",
+                    systemImage: request.statusOnly ? "lock.fill" : "hand.raised"
+                )
+                .foregroundStyle(.secondary)
+                if request.searchDeadline == nil && request.recoveryDeadline == nil {
+                    ConnectionHelp(paired: true, state: .reconnecting)
+                        .foregroundStyle(.tint).frame(minHeight: 44)
+                }
+            }
+        } else {
+            hostOrPairing
+        }
+    }
+
+    private var hostOrPairing: some View {
         ScrollView {
             VStack(spacing: 16) {
-                PairedDisplays().frame(maxWidth: 238)
+                if request.standby != nil && !verifying {
+                    HorizonBeacon(symbol: "lock.display")
+                } else {
+                    PairingSignal(stage: verifying ? .verifying : .finding, active: !paused)
+                }
                 HStack(spacing: 10) {
-                    Image(
-                        systemName: request.standby == nil
-                            ? "antenna.radiowaves.left.and.right" : "lock.shield.fill"
-                    )
-                    .font(.title).foregroundStyle(.tint)
-                    .symbolEffect(.pulse, isActive: !reduceMotion && request.standby == nil)
-                    .accessibilityHidden(true)
                     Text(headline).font(.largeTitle.bold())
                 }
                 Text(detail).foregroundStyle(.secondary)
+                #if os(macOS)
+                    if let replace, paused, request.standby?.saved == true,
+                        displayName(request.preferredDisplay) == nil,
+                        StandbyAccess.unlocked
+                    {
+                        Button("Turn Off Access & Choose Display…", action: replace).horizonProminent()
+                    }
+                #endif
+                if request.standby?.localOnly == false, !verifying, !paused {
+                    if let discoveryStatus {
+                        Label(discoveryStatus, systemImage: "network")
+                            .font(.callout).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 410)
+                    }
+                }
+                if request.standby == nil && request.scanDeadline == nil {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("Input paused", systemImage: "hand.raised")
+                        Label(
+                            verifying
+                                ? "Verifying device"
+                                : discoveryStatus ?? "Looking for your device…",
+                            systemImage: "antenna.radiowaves.left.and.right")
+                        ConnectionHelp(paired: request.secret.isStored, state: .reconnecting)
+                            .foregroundStyle(.tint).frame(minHeight: 40)
+                    }.font(.callout).multilineTextAlignment(.leading)
+                }
                 if request.standby?.whileOpen == true {
-                    Label("While Horizon is open", systemImage: "lock.shield")
+                    Label("Your screen is private", systemImage: "checkmark.circle.fill")
                         .font(.headline).foregroundStyle(.secondary)
-                    Text("No screen is shared until your device verifies the passphrase.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text(
+                        "Locking pauses Desktop. Sleep pauses all connections."
+                    )
+                    .font(.callout).foregroundStyle(.secondary)
                 } else if let end = request.scanDeadline ?? request.searchDeadline ?? request.recoveryDeadline {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         let seconds = max(0, Int(ContinuousClock.now.duration(to: end).components.seconds))
@@ -149,340 +323,98 @@ struct RecoveryStatus: View {
                         .frame(minHeight: 36).background(.thinMaterial, in: Capsule())
                     }
                 }
-                Button(request.standby == nil ? "Cancel" : "End Standby", role: .cancel, action: cancel)
-                    .keyboardShortcut(.escape, modifiers: []).controlSize(.large)
-            }.frame(maxWidth: 380).padding(24).frame(maxWidth: .infinity)
+                if let manage, request.standby?.saved == true {
+                    Button("Device Settings…", systemImage: "slider.horizontal.3", action: manage)
+                        .horizonProminent().controlSize(.large)
+                }
+                #if os(macOS)
+                    if request.standby != nil {
+                        Button("Minimize and Keep Waiting", systemImage: "minus.rectangle") {
+                            NSApp.keyWindow?.miniaturize(nil)
+                        }.controlSize(.large)
+                    }
+                #endif
+                if request.standby == nil {
+                    Button("Cancel", role: .cancel, action: cancel)
+                        .keyboardShortcut(.escape, modifiers: []).controlSize(.large)
+                } else {
+                    Button("Pause Connections", role: .destructive, action: cancel)
+                        .controlSize(.large)
+                }
+            }.padding(24).frame(maxWidth: 390)
+                .background(HorizonStyle.panel, in: .rect(cornerRadius: 12))
+                .padding(16).frame(maxWidth: .infinity)
         }.defaultScrollAnchor(.center, for: .alignment).multilineTextAlignment(.center)
             .scrollBounceBehavior(.basedOnSize).background(HorizonBackdrop().ignoresSafeArea())
     }
 }
 
-struct StandbyPassphrase: View {
+struct BiometricUnlock: View {
     let attempts: Int
-    let submit: (String) -> Void
+    let macName: String?
+    let session: PrivateSession
+    let tag: String?
+    var approval: DesktopApproval?
+    var pair: PairSecret?
     let cancel: () -> Void
-    @State private var entry = ""
-    @FocusState private var focused: Bool
-    @State private var sent = false
-    private var checking: Bool { attempts < 1 || sent }
-    private func send() {
-        guard !checking, !entry.isEmpty, entry.utf8.count <= 256 else { return }
-        sent = true
-        submit(entry)
-        entry = ""
+    @State private var retry = 0
+    @State private var failed = false
+    @State private var rejected = false
+
+    private var status: String {
+        if attempts < 0 { return session.checkingStatus ? "Opening Monitor…" : "Connecting…" }
+        if rejected { return "Pair again on the same Wi-Fi" }
+        if failed { return "Verification needed" }
+        return "Verifying your identity…"
     }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HorizonSymbol(symbol: "key.fill", size: 56).horizonEntrance()
-                Text("Remote access").font(.largeTitle.bold())
+        ConnectionScene(
+            name: macName ?? "Your Mac", status: status,
+            active: attempts < 0 || (!failed && !rejected), cancel: cancel
+        ) {
+            if attempts >= 0 && rejected {
+                Text("This device’s key changed.").foregroundStyle(.secondary)
+            } else if attempts >= 0 && failed {
                 Text(
-                    "Enter the passphrase you set on your Mac. Auto standby uses the same master passphrase after a drop."
+                    "Use Face ID or Touch ID. If your saved face or fingerprints changed, pair again on the same Wi-Fi."
                 )
-                .foregroundStyle(.secondary)
-                SecureField("Remote passphrase", text: $entry)
-                    .textFieldStyle(.roundedBorder).controlSize(.large).focused($focused)
-                    .disabled(checking).onSubmit(send).privacySensitive()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go)
-                    #endif
-                if attempts == 1 || attempts == 2 {
-                    Text(attempts == 1 ? "One attempt left." : "Passphrase didn’t match. Two attempts left.")
-                        .foregroundStyle(.orange)
-                }
-                Button(action: send) {
-                    Text(checking ? "Verifying…" : "Connect").frame(maxWidth: .infinity)
-                }.buttonStyle(HorizonAction())
-                    .disabled(checking || entry.isEmpty || entry.utf8.count > 256)
-                Button("Cancel", role: .cancel, action: cancel).frame(maxWidth: .infinity, minHeight: 44)
-                    .controlSize(.large)
-            }.frame(maxWidth: 370).padding(24).frame(maxWidth: .infinity)
-        }.defaultScrollAnchor(.center, for: .alignment)
-            .background(HorizonBackdrop().ignoresSafeArea())
-            .onAppear { focused = true }
-            .onChange(of: attempts) {
-                if attempts > 0 {
-                    sent = false
-                    focused = true
-                }
+                Button("Try Again") { retry += 1 }.horizonProminent().controlSize(.large)
+            } else if session.checkingStatus {
+                Label("Monitor only · Screen private", systemImage: "lock.fill").foregroundStyle(.secondary)
             }
-            .onDisappear { entry = "" }
+        }
+        .onChange(of: attempts) { old, updated in
+            if updated > 0 && (old < 0 || updated < old) { rejected = true }
+        }.task(id: retry) {
+            guard attempts > 0, let tag, let challenge = session.unlockChallenge else {
+                failed = true
+                return
+            }
+            failed = false
+            do {
+                let key = session.needsBindingKey ? try BiometricAccess.prepare(tag) : nil
+                let signature: Data
+                if retry == 0, let approval, let pair, !session.checkingStatus, key == nil,
+                    let proof = try? await approval.desktopProof(challenge, tag: tag, pair: pair)
+                {
+                    signature = proof
+                } else {
+                    try Task.checkCancellation()
+                    signature = try await BiometricAccess.sign(
+                        challenge, tag: tag, statusOnly: session.checkingStatus)
+                }
+                try Task.checkCancellation()
+                session.submitSignature(signature, challenge: challenge, bindingKey: key)
+            } catch { failed = true }
+        }
     }
 }
 
 #if os(macOS)
     enum StandbyAccess {
         static var ready: Bool { unlocked && CGPreflightScreenCaptureAccess() }
-        static var unlocked: Bool {
-            guard let state = CGSessionCopyCurrentDictionary() as? [String: Any],
-                state[kCGSessionOnConsoleKey as String] as? Bool == true,
-                state[kCGSessionLoginDoneKey as String] as? Bool == true,
-                let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-                front != "com.apple.loginwindow", front != "com.apple.ScreenSaver.Engine",
-                CGDisplayIsAsleep(CGMainDisplayID()) == 0
-            else { return false }
-            return true
-        }
+        static var unlocked: Bool { HostConsole.access == .desktop }
     }
 
-    struct StandbySetup: View {
-        @Environment(\.dismiss) private var dismiss
-        let name: String
-        let settings: ViewerSettings
-        let route: String?
-        var whileSharing = false
-        let start: (Request) -> Void
-        @State private var automatic = false
-        private var returnsOnLoss: Bool { hours == nil || whileSharing || automatic }
-        @State private var capture = CGPreflightScreenCaptureAccess()
-        @State private var phrase = ""
-        @State private var confirm = ""
-        @State private var hours: Int?
-        @State private var useRoute = false
-        @State private var busy = false
-        @State private var error: String?
-        @State private var worker: Task<Void, Never>?
-
-        private var permitted: Bool {
-            settings.fastConnect && settings.display != nil && capture
-        }
-        private enum Field { case phrase, confirm }
-        @FocusState private var focus: Field?
-        @State private var attempted = false
-        private var validation: RemoteStandby.Validation {
-            RemoteStandby.validation(phrase, confirmation: confirm)
-        }
-        private var feedback: String {
-            switch validation {
-            case .empty: "Use at least 15 characters, including 6 different characters."
-            case .tooShort(let missing):
-                missing == 1 ? "Add 1 more character to reach 15." : "Add \(missing) more characters to reach 15."
-            case .tooLong: "Shorten your passphrase to 256 bytes or fewer."
-            case .tooSimilar: "Use at least 6 different characters."
-            case .confirm: "Type the same passphrase in the second field."
-            case .mismatch: "The passphrases don’t match. Check the second field."
-            case .ready: "Passphrases match. Ready to start."
-            }
-        }
-        private var warning: Bool {
-            attempted || (!phrase.isEmpty && validation != .confirm && validation != .ready)
-        }
-        private var accessSummary: String {
-            let input = settings.control && MacControlAccess.current == .ready ? "Keyboard and mouse" : "View only"
-            return ["Saved display", input, settings.sound ? "Mac audio" : "Audio off"].joined(separator: "  ·  ")
-        }
-        var body: some View {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    HorizonSymbol(symbol: "lock.shield.fill", size: 40)
-                    Text(whileSharing ? "Auto standby" : "Remote standby").font(.title.bold())
-                }
-                Text(
-                    hours == nil
-                        ? "Let \(name) reconnect with your master passphrase, even days later. Sleep and lock pause access until this Mac is awake and unlocked."
-                        : whileSharing
-                            ? "If the connection drops, \(name) can reconnect with your master passphrase. Stop Sharing ends access."
-                            : "Let \(name) connect with a passphrase. Locking or sleeping this Mac ends timed standby."
-                )
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Divider()
-                if !settings.fastConnect {
-                    Label(
-                        "Pair on the same network and turn on quick connect in Manage Access first.",
-                        systemImage: "exclamationmark.triangle"
-                    )
-                    .fixedSize(horizontal: false, vertical: true)
-                } else if settings.display == nil {
-                    Text("Start Sharing, select a display, then save that display in Viewer Settings.")
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if !capture {
-                    Text("Allow Screen Recording so Horizon can open only your previously selected display.")
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Request Screen Recording…") { capture = CGRequestScreenCaptureAccess() }
-                } else {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Label(accessSummary, systemImage: "display").font(.headline)
-                            HStack {
-                                Text("Availability").font(.headline)
-                                Spacer()
-                                Picker("Availability", selection: $hours) {
-                                    Text("While Horizon is open").tag(nil as Int?)
-                                    Divider()
-                                    ForEach(RemoteStandby.durations, id: \.self) { value in
-                                        if value == 1 {
-                                            Text("1 hour").tag(Optional(value))
-                                        } else if value <= 24 {
-                                            Text("\(value) hours").tag(Optional(value))
-                                        } else {
-                                            Text("\(value / 24) days").tag(Optional(value))
-                                        }
-                                    }
-                                }.labelsHidden().pickerStyle(.menu).frame(width: 200)
-                            }
-                            if hours == nil {
-                                Text(
-                                    "No time limit. Leave Horizon open or minimized. End Standby, Stop Sharing or quitting Horizon turns it off."
-                                )
-                                .font(.callout).foregroundStyle(.secondary).fixedSize(
-                                    horizontal: false, vertical: true)
-                            } else if !whileSharing {
-                                HStack {
-                                    Text("Auto standby").font(.headline)
-                                    Spacer()
-                                    Toggle("Auto standby", isOn: $automatic).labelsHidden().toggleStyle(.switch)
-                                }
-                                Text(
-                                    automatic
-                                        ? "After a drop, reconnect with the same passphrase. Stop Sharing or Disconnect & End Standby ends access."
-                                        : "Turn on to wait for your device again after a connection drops."
-                                )
-                                .font(.callout).foregroundStyle(.secondary).fixedSize(
-                                    horizontal: false, vertical: true)
-                            } else {
-                                Text("The timer also limits this session. Locking or sleeping ends access.")
-                                    .font(.callout).foregroundStyle(.secondary).fixedSize(
-                                        horizontal: false, vertical: true)
-                            }
-                            if !settings.remote {
-                                Label(
-                                    "Your paired device must be on the same local network.",
-                                    systemImage: "wifi"
-                                )
-                                .foregroundStyle(.secondary)
-                            } else if let route {
-                                Toggle("Check the saved private route", isOn: $useRoute)
-                                Text(
-                                    "Checks \(route) every 20 seconds. Only enable this for your viewer’s current address."
-                                )
-                                .foregroundStyle(.secondary).font(.callout).privacySensitive()
-                            } else {
-                                Label(
-                                    "Nearby only. Mobile data alone can’t reach your home network.",
-                                    systemImage: "wifi"
-                                ).foregroundStyle(.secondary)
-                            }
-                            Divider()
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text(returnsOnLoss ? "Master passphrase" : "Remote passphrase").font(.headline)
-                                SecureField("At least 15 characters", text: $phrase)
-                                    .focused($focus, equals: .phrase)
-                                    .accessibilityLabel("New Horizon passphrase")
-                                    .onSubmit { focus = .confirm }
-                                SecureField("Confirm passphrase", text: $confirm)
-                                    .focused($focus, equals: .confirm)
-                                    .onSubmit(enable)
-                            }.controlSize(.large).privacySensitive()
-                            Text("Use a unique phrase. Three failed attempts end standby.")
-                                .foregroundStyle(.secondary).font(.callout)
-                        }.fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 5).padding(.vertical, 4)
-                            .frame(maxWidth: .infinity, alignment: .leading).disabled(busy)
-                    }.scrollBounceBehavior(.basedOnSize).frame(
-                        height: (whileSharing ? 290 : 338) + (route == nil ? 0 : 32))
-                    if !busy {
-                        Label(
-                            error ?? feedback,
-                            systemImage: error != nil
-                                ? "exclamationmark.triangle.fill"
-                                : validation == .ready
-                                    ? "checkmark.circle.fill"
-                                    : warning ? "exclamationmark.circle.fill" : "info.circle"
-                        )
-                        .foregroundStyle(
-                            error != nil
-                                ? Color.orange
-                                : validation == .ready
-                                    ? .green
-                                    : warning ? .orange : .secondary
-                        )
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityElement(children: .combine)
-                    } else {
-                        ProgressView("Preparing standby…").controlSize(.small)
-                    }
-                }
-                Divider()
-                HStack {
-                    Spacer()
-                    Button("Cancel", role: .cancel) {
-                        worker?.cancel()
-                        dismiss()
-                    }.keyboardShortcut(.cancelAction)
-                    if permitted {
-                        Button(
-                            busy ? "Preparing…" : whileSharing ? "Enable Auto Standby" : "Start Standby",
-                            action: enable
-                        )
-                        .buttonStyle(.borderedProminent)
-                        .disabled(busy)
-                        .keyboardShortcut(.defaultAction)
-                    }
-                }.controlSize(.large)
-            }.padding(22).frame(width: 500).textFieldStyle(.roundedBorder)
-                .background(HorizonBackdrop().opacity(0.66))
-                .onChange(of: phrase) {
-                    error = nil
-                    attempted = false
-                }
-                .onChange(of: confirm) {
-                    error = nil
-                    attempted = false
-                }
-                .onDisappear {
-                    worker?.cancel()
-                    phrase = ""
-                    confirm = ""
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
-                    _ in capture = CGPreflightScreenCaptureAccess()
-                }
-        }
-
-        private func enable() {
-            guard !busy, permitted, let display = settings.display else { return }
-            guard validation == .ready else {
-                attempted = true
-                focus = validation == .confirm || validation == .mismatch ? .confirm : .phrase
-                return
-            }
-            busy = true
-            error = nil
-            let password = phrase
-            let duration = hours
-            let routeEnabled = useRoute
-            let auto = returnsOnLoss
-            worker = Task {
-                defer { busy = false }
-                do {
-                    let device = try DeviceIdentity.local()
-                    guard let (pin, secret) = try PairSecret.restore(host: true),
-                        secret.settings(for: device.fingerprint) == settings, secret.lastRoute == route,
-                        StandbyAccess.ready
-                    else {
-                        error = "Check your saved display and device permissions, then try again."
-                        return
-                    }
-                    let localOnly = !settings.remote
-                    let gate = try await Task.detached(priority: .userInitiated) {
-                        try RemoteStandby(
-                            passphrase: password, peer: pin, pairing: secret, display: display,
-                            hours: duration, useSavedRoute: routeEnabled, automatic: auto, localOnly: localOnly)
-                    }.value
-                    guard !Task.isCancelled, StandbyAccess.ready else {
-                        gate.cancel()
-                        if !Task.isCancelled { error = "Check Screen Recording and keep this Mac unlocked." }
-                        return
-                    }
-                    let request = Request(
-                        device: device, pin: pin, address: secret.privateAddress ?? "",
-                        host: true, secret: secret, macInitiates: true,
-                        recoveryDeadline: gate.expires ?? RecoveryPlan.deadline(remote: true),
-                        standby: gate)
-                    start(request)
-                    dismiss()
-                } catch { self.error = "Couldn’t start standby. Check the saved viewer and try again." }
-            }
-        }
-    }
 #endif

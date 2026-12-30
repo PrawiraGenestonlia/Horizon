@@ -1,0 +1,74 @@
+{
+  "identifier": "4A9AFE88-C47A-4E0C-9A19-85939A9793BF",
+  "nonRenewingSubscriptions": [],
+  "products": [],
+  "settings": {
+    "_locale": "en_US",
+    "_storefront": "USA",
+    "_failTransactionsEnabled": false,
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [
+    {
+      "id": "321052",
+      "localizations": [],
+      "name": "Horizon for Mac",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "4.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "7E141CFA-19CA-4314-89DB-3615DB3239AD",
+          "introductoryOffer": {
+            "internalID": "600000",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "Monitor your Macs with the free iPhone companion.",
+              "displayName": "Horizon for Mac Monthly",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "horizon.mac.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Horizon for Mac Monthly",
+          "subscriptionGroupID": "321052",
+          "type": "RecurringSubscription"
+        },
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "49.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "B1DE53CD-DAB9-4CA6-9323-A5FA127BE0D0",
+          "introductoryOffer": {
+            "internalID": "600001",
+            "paymentMode": "free",
+            "subscriptionPeriod": "P2W"
+          },
+          "localizations": [
+            {
+              "description": "Monitor your Macs with the free iPhone companion.",
+              "displayName": "Horizon for Mac Annual",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "horizon.mac.annual",
+          "recurringSubscriptionPeriod": "P1Y",
+          "referenceName": "Horizon for Mac Annual",
+          "subscriptionGroupID": "321052",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

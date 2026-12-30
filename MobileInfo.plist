@@ -1,8 +1,12 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
+<key>HorizonHealthGroup</key><string>$(DEVELOPMENT_TEAM).$(HZ_BASE_ID).health</string>
+<key>HorizonPushEnvironment</key><string>$(HORIZON_PUSH_ENVIRONMENT)</string>
+<key>HorizonSetupHost</key><string>$(HORIZON_SETUP_HOST)</string>
+<key>NSFaceIDUsageDescription</key><string>Use Face ID to approve each connection to your paired Mac.</string>
 <key>UIBackgroundModes</key><array><string>audio</string></array>
-<key>NSBonjourServices</key><array><string>_horizon-rd._tcp</string></array>
-<key>NSCameraUsageDescription</key><string>Scan the other device’s Horizon pairing code locally. Camera images are never stored or sent.</string>
+<key>NSBonjourServices</key><array><string>_horizon-rd._tcp</string><string>_hz-ready._tcp</string></array>
+<key>NSCameraUsageDescription</key><string>Scan a pairing code locally or take a photo to review before sending it to your Mac.</string>
 <key>NSMicrophoneUsageDescription</key><string>Send voice to the approved Mac only while you hold Talk.</string>
-<key>NSLocalNetworkUsageDescription</key><string>Discover nearby Horizon Macs and connect directly to a Mac you select.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Find nearby Macs, let your paired Mac know when you’re nearby, and connect directly to the Mac you select.</string>
 </dict></plist>

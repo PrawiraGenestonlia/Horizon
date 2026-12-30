@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 
 #if SWIFT_PACKAGE
@@ -22,7 +23,7 @@ import SwiftUI
         guard let link else { return }
         voiceAllowed = link.voiceEnabled
         soundAvailable = link.soundEnabled
-        if !voiceAllowed && speaking { mute() }
+        if speaking && (!voiceAllowed || !microphone.isCurrent) { mute() }
         #if os(macOS)
             if let route, !route.running {
                 routeVoice(false)
@@ -94,29 +95,31 @@ import SwiftUI
                 voiceAllowed = false
                 return
             }
-            guard !startingVoice, route == nil, link.showingDisplay else { return }
-            let token = UUID()
-            voiceAttempt = token
-            startingVoice = true
-            Task {
-                defer { if voiceAttempt == token { startingVoice = false } }
-                do {
-                    let device = try await Task.detached {
-                        let device = VoiceRoute()
-                        try device.start()
-                        return device
-                    }.value
-                    guard token == voiceAttempt, link.phase == .active, link.showingDisplay else {
-                        device.stop()
-                        return
+            #if !HORIZON_APP_STORE
+                guard !startingVoice, route == nil, link.showingDisplay else { return }
+                let token = UUID()
+                voiceAttempt = token
+                startingVoice = true
+                Task {
+                    defer { if voiceAttempt == token { startingVoice = false } }
+                    do {
+                        let device = try await Task.detached {
+                            let device = VoiceRoute()
+                            try device.start()
+                            return device
+                        }.value
+                        guard token == voiceAttempt, link.phase == .active, link.showingDisplay else {
+                            device.stop()
+                            return
+                        }
+                        route = device
+                        link.receiveVoice { [weak device] in device?.play($0) }
+                        voiceAllowed = true
+                    } catch {
+                        if token == voiceAttempt { self.error = error.localizedDescription }
                     }
-                    route = device
-                    link.receiveVoice { [weak device] in device?.play($0) }
-                    voiceAllowed = true
-                } catch {
-                    if token == voiceAttempt { self.error = error.localizedDescription }
                 }
-            }
+            #endif
         }
     #endif
     func authorize() async {
@@ -133,7 +136,10 @@ import SwiftUI
             try setupRoute()
             try microphone.start(link)
             speaking = true
-        } catch { self.error = String(describing: error) }
+        } catch {
+            mute()
+            self.error = String(describing: error)
+        }
     }
     func mute() {
         held = false
@@ -163,6 +169,7 @@ import SwiftUI
 struct AudioControls: View {
     let audio: SessionAudio
     @GestureState private var pressed = false
+    @Environment(\.scenePhase) private var scenePhase
     var body: some View {
         if audio.soundAvailable {
             Button {
@@ -188,7 +195,30 @@ struct AudioControls: View {
                     .onChange(of: pressed) { if pressed { audio.talk() } else { audio.mute() } }
                     .onDisappear { audio.mute() }
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityHint("Hold to send voice. Release to mute.")
+                    .accessibilityLabel(audio.speaking ? "Mic live. Stop talking" : "Start talking")
+                    .onReceive(
+                        NotificationCenter.default.publisher(for: AVCaptureSession.wasInterruptedNotification)
+                            .receive(on: DispatchQueue.main)
+                    ) { _ in
+                        audio.mute()
+                    }
+                    #if os(iOS)
+                        .onReceive(
+                            NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+                                .receive(on: DispatchQueue.main)
+                        ) { _ in
+                            audio.mute()
+                        }
+                    #endif
+                    .accessibilityHint("Activate to start or stop. Leaving the app mutes the microphone.")
+                    .accessibilityAction {
+                        if audio.speaking { audio.mute() } else if scenePhase == .active { audio.talk() }
+                    }
+                    .onChange(of: scenePhase) { if scenePhase != .active { audio.mute() } }
+                    .onChange(of: audio.speaking) {
+                        AccessibilityNotification.Announcement(audio.speaking ? "Mic live" : "Microphone muted")
+                            .post()
+                    }
             } else {
                 Button("Enable Microphone", systemImage: "mic.badge.plus") { Task { await audio.authorize() } }
                     .frame(minWidth: 44, minHeight: 44)

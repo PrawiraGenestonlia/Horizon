@@ -6,24 +6,311 @@
 	objectVersion = 71;
 	objects = {
 
+DD0000000000000000000023 = {isa = PBXFileReference; lastKnownFileType = text.xml; path = Store/PrivacyInfo.xcprivacy; sourceTree = SOURCE_ROOT; };
+        DD0000000000000000000024 = {isa = PBXBuildFile; fileRef = DD0000000000000000000023; };
+        DD0000000000000000000025 = {
+            isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+            membershipExceptions = (PrivacyInfo.xcprivacy,);
+            target = DD0000000000000000000004;
+        };
+        DD0000000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Store/MacSubscription.swift; sourceTree = SOURCE_ROOT; };
+        DD0000000000000000000021 = {isa = PBXBuildFile; fileRef = DD0000000000000000000020; };
+        DD0000000000000000000022 = {isa = PBXBuildFile; fileRef = DD0000000000000000000020; };
+        /* Sandboxed Mac App Store host. Its only Swift package is this checkout. */
+        DD0000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Horizon.app; sourceTree = BUILT_PRODUCTS_DIR; };
+        DD0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Artwork/Horizon.icns; sourceTree = SOURCE_ROOT; };
+        DD0000000000000000000003 = {isa = PBXBuildFile; fileRef = DD0000000000000000000002; };
+        DD0000000000000000000004 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = DD0000000000000000000007;
+            buildPhases = (DD0000000000000000000008,DD0000000000000000000009,DD0000000000000000000010,);
+            buildRules = ();
+            dependencies = ();
+            fileSystemSynchronizedGroups = (AA0000000000000000000005,);
+            name = HorizonStore;
+            packageProductDependencies = (DD0000000000000000000012,DD0000000000000000000013,);
+            productName = Horizon;
+            productReference = DD0000000000000000000001;
+            productType = "com.apple.product-type.application";
+        };
+        DD0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (DD0000000000000000000005,DD0000000000000000000006,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        DD0000000000000000000008 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (DD0000000000000000000021,); runOnlyForDeploymentPostprocessing = 0; };
+        DD0000000000000000000009 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (DD0000000000000000000014,DD0000000000000000000015,); runOnlyForDeploymentPostprocessing = 0; };
+        DD0000000000000000000010 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (DD0000000000000000000003,DD0000000000000000000024,); runOnlyForDeploymentPostprocessing = 0; };
+        DD0000000000000000000011 = {isa = XCLocalSwiftPackageReference; relativePath = "."; };
+        DD0000000000000000000012 = {isa = XCSwiftPackageProductDependency; productName = HorizonKit; };
+        DD0000000000000000000013 = {isa = XCSwiftPackageProductDependency; productName = PowerSupport; };
+        DD0000000000000000000014 = {isa = PBXBuildFile; productRef = DD0000000000000000000012; };
+        DD0000000000000000000015 = {isa = PBXBuildFile; productRef = DD0000000000000000000013; };
+        DD0000000000000000000005 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                CODE_SIGN_ENTITLEMENTS = "$(HZ_STORE_ENTITLEMENTS)";
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 114;
+                ENABLE_APP_SANDBOX = YES;
+                ENABLE_HARDENED_RUNTIME = YES;
+                EXCLUDED_SOURCE_FILE_NAMES = "Assets.xcassets";
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Config/MacStoreInfo.plist;
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                MARKETING_VERSION = 1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = "$(HZ_STORE_DEBUG_ID)";
+                PRODUCT_NAME = "$(HZ_MAC_NAME)";
+                PRODUCT_MODULE_NAME = Horizon;
+                EXECUTABLE_NAME = Horizon;
+                INFOPLIST_KEY_CFBundleDisplayName = "$(HZ_MAC_NAME)";
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SWIFT_PACKAGE HORIZON_APP_STORE DEBUG";
+                SWIFT_VERSION = 6.0;
+            };
+            name = Debug;
+        };
+        DD0000000000000000000006 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                CODE_SIGN_ENTITLEMENTS = "$(HZ_STORE_ENTITLEMENTS)";
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 114;
+                ENABLE_APP_SANDBOX = YES;
+                ENABLE_HARDENED_RUNTIME = YES;
+                EXCLUDED_SOURCE_FILE_NAMES = "Assets.xcassets";
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Config/MacStoreInfo.plist;
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                MARKETING_VERSION = 1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = "$(HZ_STORE_MAC_ID)";
+                PRODUCT_NAME = "$(HZ_MAC_NAME)";
+                PRODUCT_MODULE_NAME = Horizon;
+                EXECUTABLE_NAME = Horizon;
+                INFOPLIST_KEY_CFBundleDisplayName = "$(HZ_MAC_NAME)";
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) SWIFT_PACKAGE HORIZON_APP_STORE";
+                SWIFT_VERSION = 6.0;
+            };
+            name = Release;
+        };
+
+
+        BB0000000000000000000010 = {isa = PBXBuildFile; fileRef = BB0000000000000000000001; settings = {ATTRIBUTES = (RemoveHeadersOnCopy,); }; };
+        BB0000000000000000000011 = {isa = PBXBuildFile; fileRef = BB0000000000000000000002; };
+        BB0000000000000000000012 = {isa = PBXBuildFile; fileRef = BB0000000000000000000003; };
+        BB0000000000000000000017 = {isa = PBXBuildFile; fileRef = BB0000000000000000000008; };
+        BB0000000000000000000013 = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (BB0000000000000000000010,); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+        BB0000000000000000000014 = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000001; proxyType = 1; remoteGlobalIDString = BB0000000000000000000004; remoteInfo = HorizonHealth; };
+        BB0000000000000000000015 = {isa = PBXTargetDependency; target = BB0000000000000000000004; targetProxy = BB0000000000000000000014; };
+        BB0000000000000000000016 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (BB0000000000000000000011,BB0000000000000000000012,BB0000000000000000000017,); runOnlyForDeploymentPostprocessing = 0; };
+
+/* Local StoreKit tests. No test catalog is embedded in either shipping target. */
+        CC0000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = MacPlanTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        CC0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreTests/MacPlanTests.swift; sourceTree = SOURCE_ROOT; };
+        CC0000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = text; path = Config/MacPlans.storekit; sourceTree = SOURCE_ROOT; };
+        CC0000000000000000000011 = {isa = PBXBuildFile; fileRef = CC0000000000000000000002; };
+        CC0000000000000000000012 = {isa = PBXBuildFile; fileRef = CC0000000000000000000003; };
+        CC0000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (CC0000000000000000000011,DD0000000000000000000022,); runOnlyForDeploymentPostprocessing = 0; };
+        CC0000000000000000000014 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (CC0000000000000000000012,); runOnlyForDeploymentPostprocessing = 0; };
+        CC0000000000000000000015 = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000001; proxyType = 1; remoteGlobalIDString = AA0000000000000000000004; remoteInfo = Horizon; };
+        CC0000000000000000000016 = {isa = PBXTargetDependency; target = AA0000000000000000000004; targetProxy = CC0000000000000000000015; };
+        CC0000000000000000000004 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = CC0000000000000000000007;
+            buildPhases = (CC0000000000000000000013,CC0000000000000000000014,);
+            buildRules = ();
+            dependencies = (CC0000000000000000000016,);
+            name = MacPlanTests;
+            productName = MacPlanTests;
+            productReference = CC0000000000000000000001;
+            productType = "com.apple.product-type.bundle.unit-test";
+        };
+        CC0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (CC0000000000000000000005,CC0000000000000000000006,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+        CC0000000000000000000005 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon.MacPlanTests;
+                PRODUCT_NAME = MacPlanTests;
+                SKIP_INSTALL = YES;
+                SUPPORTED_PLATFORMS = iphonesimulator;
+                SWIFT_VERSION = 6.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Horizon.app/Horizon";
+            };
+            name = Debug;
+        };
+        CC0000000000000000000006 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                GENERATE_INFOPLIST_FILE = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon.MacPlanTests;
+                PRODUCT_NAME = MacPlanTests;
+                SKIP_INSTALL = YES;
+                SUPPORTED_PLATFORMS = iphonesimulator;
+                SWIFT_VERSION = 6.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Horizon.app/Horizon";
+            };
+            name = Release;
+        };
+        EE0000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StoreHostTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        EE0000000000000000000011 = {isa = PBXBuildFile; fileRef = CC0000000000000000000002; };
+        EE0000000000000000000012 = {isa = PBXBuildFile; fileRef = CC0000000000000000000003; };
+        EE0000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (EE0000000000000000000011,); runOnlyForDeploymentPostprocessing = 0; };
+        EE0000000000000000000014 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (EE0000000000000000000012,); runOnlyForDeploymentPostprocessing = 0; };
+        EE0000000000000000000015 = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000001; proxyType = 1; remoteGlobalIDString = DD0000000000000000000004; remoteInfo = HorizonStore; };
+        EE0000000000000000000016 = {isa = PBXTargetDependency; target = DD0000000000000000000004; targetProxy = EE0000000000000000000015; };
+        EE0000000000000000000004 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = EE0000000000000000000007;
+            buildPhases = (EE0000000000000000000013,EE0000000000000000000014,);
+            buildRules = ();
+            dependencies = (EE0000000000000000000016,);
+            name = StoreHostTests;
+            productName = StoreHostTests;
+            productReference = EE0000000000000000000001;
+            productType = "com.apple.product-type.bundle.unit-test";
+        };
+        EE0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (EE0000000000000000000005,EE0000000000000000000006,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+        EE0000000000000000000005 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+                GENERATE_INFOPLIST_FILE = YES;
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon.StoreHostTests;
+                PRODUCT_NAME = StoreHostTests;
+                SKIP_INSTALL = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                SWIFT_VERSION = 6.0;
+
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(HZ_MAC_NAME).app/Contents/MacOS/Horizon";
+            };
+            name = Debug;
+        };
+        EE0000000000000000000006 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                GENERATE_INFOPLIST_FILE = YES;
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon.StoreHostTests;
+                PRODUCT_NAME = StoreHostTests;
+                SKIP_INSTALL = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                SWIFT_VERSION = 6.0;
+
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(HZ_MAC_NAME).app/Contents/MacOS/Horizon";
+            };
+            name = Release;
+        };
+        /* The live catalog bundle must never contain the local test store. */
+        EF0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreTests/AppleCatalogTests.swift; sourceTree = SOURCE_ROOT; };
+        EF0000000000000000000001 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = StoreCatalogTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        EF0000000000000000000011 = {isa = PBXBuildFile; fileRef = EF0000000000000000000002; };
+        EF0000000000000000000013 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (EF0000000000000000000011,); runOnlyForDeploymentPostprocessing = 0; };
+        EF0000000000000000000015 = {isa = PBXContainerItemProxy; containerPortal = AA0000000000000000000001; proxyType = 1; remoteGlobalIDString = DD0000000000000000000004; remoteInfo = HorizonStore; };
+        EF0000000000000000000016 = {isa = PBXTargetDependency; target = DD0000000000000000000004; targetProxy = EF0000000000000000000015; };
+        EF0000000000000000000004 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = EF0000000000000000000007;
+            buildPhases = (EF0000000000000000000013,);
+            buildRules = ();
+            dependencies = (EF0000000000000000000016,);
+            name = StoreCatalogTests;
+            productName = StoreCatalogTests;
+            productReference = EF0000000000000000000001;
+            productType = "com.apple.product-type.bundle.unit-test";
+        };
+        EF0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (EF0000000000000000000005,EF0000000000000000000006,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+        EF0000000000000000000005 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) DEBUG";
+                GENERATE_INFOPLIST_FILE = YES;
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon.StoreCatalogTests;
+                PRODUCT_NAME = StoreCatalogTests;
+                SKIP_INSTALL = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                SWIFT_VERSION = 6.0;
+
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(HZ_MAC_NAME).app/Contents/MacOS/Horizon";
+            };
+            name = Debug;
+        };
+        EF0000000000000000000006 = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                BUNDLE_LOADER = "$(TEST_HOST)";
+                GENERATE_INFOPLIST_FILE = YES;
+                MACOSX_DEPLOYMENT_TARGET = 26.0;
+                PRODUCT_BUNDLE_IDENTIFIER = org.example.Horizon.StoreCatalogTests;
+                PRODUCT_NAME = StoreCatalogTests;
+                SKIP_INSTALL = YES;
+                SDKROOT = macosx;
+                SUPPORTED_PLATFORMS = macosx;
+                SWIFT_VERSION = 6.0;
+
+                TEST_HOST = "$(BUILT_PRODUCTS_DIR)/$(HZ_MAC_NAME).app/Contents/MacOS/Horizon";
+            };
+            name = Release;
+        };
 /* Begin PBXFileReference section */
+        BB0000000000000000000001 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; path = HorizonHealth.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+        BB0000000000000000000002 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Widget/HealthWidget.swift; sourceTree = SOURCE_ROOT; };
+        BB0000000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/App/PhoneSummary.swift; sourceTree = SOURCE_ROOT; };
+        BB0000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/App/HorizonPalette.swift; sourceTree = SOURCE_ROOT; };
 		AA0000000000000000000016 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Config/Signing.xcconfig; sourceTree = "<group>"; };
 		AA0000000000000000000007 /* Horizon.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Horizon.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		AA0000000000000000000005 /* Sources/App */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources/App; sourceTree = "<group>"; };
+		AA0000000000000000000005 /* Sources/App */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (DD0000000000000000000025,); explicitFileTypes = {}; explicitFolders = (); path = Sources/App; sourceTree = "<group>"; };
 		AA0000000000000000000006 /* Sources/Core */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = Sources/Core; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXGroup section */
+		8437C44430E0B1CE009B1C0E /* Shared with widget */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000000000000000000003 /* PhoneSummary.swift */,
+				BB0000000000000000000008 /* HorizonPalette.swift */,
+			);
+			name = "Shared with widget";
+			sourceTree = "<group>";
+		};
 		AA0000000000000000000002 = {
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000016 /* Signing.xcconfig */,
+                DD0000000000000000000002,
+                DD0000000000000000000020,
+                DD0000000000000000000023,
+                BB0000000000000000000002,
+                CC0000000000000000000002,
+                EF0000000000000000000002,
+                CC0000000000000000000003,
 				AA0000000000000000000005 /* Sources/App */,
 				AA0000000000000000000006 /* Sources/Core */,
 				AA0000000000000000000003 /* Products */,
+				8437C44430E0B1CE009B1C0E /* Shared with widget */,
 			);
 			sourceTree = "<group>";
 		};
@@ -31,6 +318,11 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000007 /* Horizon.app */,
+                DD0000000000000000000001,
+                BB0000000000000000000001,
+                CC0000000000000000000001,
+                EE0000000000000000000001,
+                EF0000000000000000000001,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -44,10 +336,12 @@
 			buildPhases = (
 				AA0000000000000000000008 /* Sources */,
 				AA0000000000000000000009 /* Resources */,
+                BB0000000000000000000013,
 			);
 			buildRules = (
 			);
 			dependencies = (
+                BB0000000000000000000015,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000005 /* Sources/App */,
@@ -58,6 +352,17 @@
 			productReference = AA0000000000000000000007 /* Horizon.app */;
 			productType = "com.apple.product-type.application";
 		};
+        BB0000000000000000000004 /* HorizonHealth */ = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = BB0000000000000000000007;
+            buildPhases = (BB0000000000000000000016,);
+            buildRules = ();
+            dependencies = ();
+            name = HorizonHealth;
+            productName = HorizonHealth;
+            productReference = BB0000000000000000000001;
+            productType = "com.apple.product-type.app-extension";
+        };
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -78,9 +383,15 @@
 			mainGroup = AA0000000000000000000002;
 			productRefGroup = AA0000000000000000000003 /* Products */;
 			projectDirPath = "";
+            packageReferences = (DD0000000000000000000011,);
 			projectRoot = "";
 			targets = (
+                DD0000000000000000000004,
 				AA0000000000000000000004 /* Horizon */,
+                BB0000000000000000000004,
+                CC0000000000000000000004,
+                EE0000000000000000000004,
+                EF0000000000000000000004,
 			);
 		};
 /* End PBXProject section */
@@ -150,6 +461,8 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				VALIDATE_PRODUCT = YES;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
 				CLANG_WARN_BOOL_CONVERSION = YES;
@@ -191,14 +504,16 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 114;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MobileInfo.plist;
+                CODE_SIGN_ENTITLEMENTS = "$(HZ_PHONE_ENTITLEMENTS)";
+                PROVISIONING_PROFILE_SPECIFIER = "$(HZ_APP_PROFILE)";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.10.5;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_NAME = Horizon;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -211,20 +526,64 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CLANG_ENABLE_OBJC_WEAK = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 114;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = MobileInfo.plist;
+                CODE_SIGN_ENTITLEMENTS = "$(HZ_PHONE_ENTITLEMENTS)";
+                PROVISIONING_PROFILE_SPECIFIER = "$(HZ_APP_PROFILE)";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 0.10.5;
+				MARKETING_VERSION = 1.0;
 				PRODUCT_NAME = Horizon;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
+        BB0000000000000000000005 /* Debug */ = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Config/Phone.entitlements;
+                CURRENT_PROJECT_VERSION = 114;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Widget/Info.plist;
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                MARKETING_VERSION = 1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = "$(HZ_BASE_ID).healthwidget";
+                PRODUCT_NAME = HorizonHealth;
+                PROVISIONING_PROFILE_SPECIFIER = "$(HZ_WIDGET_PROFILE)";
+                SKIP_INSTALL = YES;
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) HORIZON_WIDGET";
+                SWIFT_VERSION = 6.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+            };
+            name = Debug;
+        };
+        BB0000000000000000000006 /* Release */ = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = AA0000000000000000000016;
+            buildSettings = {
+                APPLICATION_EXTENSION_API_ONLY = YES;
+                CODE_SIGN_ENTITLEMENTS = Config/Phone.entitlements;
+                CURRENT_PROJECT_VERSION = 114;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_FILE = Widget/Info.plist;
+                IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+                MARKETING_VERSION = 1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = "$(HZ_BASE_ID).healthwidget";
+                PRODUCT_NAME = HorizonHealth;
+                PROVISIONING_PROFILE_SPECIFIER = "$(HZ_WIDGET_PROFILE)";
+                SKIP_INSTALL = YES;
+                SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) HORIZON_WIDGET";
+                SWIFT_VERSION = 6.0;
+                TARGETED_DEVICE_FAMILY = "1,2";
+            };
+            name = Release;
+        };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -246,6 +605,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+        BB0000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (BB0000000000000000000005,BB0000000000000000000006,); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
 	rootObject = AA0000000000000000000001 /* Project object */;

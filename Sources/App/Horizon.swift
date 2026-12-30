@@ -7,31 +7,225 @@ import os
 
 @main
 struct HorizonApp: App {
+    #if os(macOS)
+        @NSApplicationDelegateAdaptor(HostApplication.self) private var host
+        @AppStorage("menuReading") private var menuReading = "Off"
+        private var macName: String {
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Horizon"
+        }
+        private var isTestHost: Bool {
+            #if HORIZON_APP_STORE && DEBUG
+                CommandLine.arguments.contains("--store-test")
+            #else
+                false
+            #endif
+        }
+    #elseif os(iOS)
+        @UIApplicationDelegateAdaptor(PhoneApplication.self) private var phone
+    #endif
     var body: some SwiftUI.Scene {
         #if os(macOS)
-            Window("Horizon", id: "main") { Home() }
-                .defaultSize(width: 800, height: 570)
+            Window(Text(verbatim: macName), id: "main") {
+                #if HORIZON_APP_STORE
+                    StoreDashboard().horizonTheme().modifier(HorizonArrival()).toolbar(removing: .title)
+                        .background(DashboardCloseGuard())
+                #else
+                    Home().horizonTheme().modifier(HorizonArrival()).toolbar(removing: .title).background(
+                        DashboardCloseGuard())
+                #endif
+            }
+            .defaultSize(width: 1120, height: 724)
+            .defaultLaunchBehavior(isTestHost ? .suppressed : .presented)
+            .commands {
+                DashboardCommands()
+                #if HORIZON_APP_STORE
+                    CommandGroup(after: .appInfo) {
+                        Button("App Updates…") { StoreActions.showUpdates() }
+                        Divider()
+                        if MacSubscription.shared.checkingRenewal {
+                            Text("Checking renewal…")
+                        } else if let active = MacSubscription.shared.access {
+                            Text(StoreActions.periodLabel(active))
+                        }
+                        Button("Manage Subscription…") { StoreActions.manage() }
+                        Button(MacSubscription.shared.restoreTitle) {
+                            Task { await MacSubscription.shared.restore() }
+                        }
+                        .disabled(MacSubscription.shared.restoreDisabled)
+                    }
+                #endif
+                #if HORIZON_UPDATES
+                    CommandGroup(after: .appInfo) {
+                        Button("Check for Updates…") { MacUpdates.shared.check() }
+                            .disabled(!MacUpdates.shared.canCheck)
+                        Toggle(
+                            "Update Automatically",
+                            isOn: Binding(
+                                get: { MacUpdates.shared.automatic },
+                                set: { MacUpdates.shared.automatic = $0 }))
+                    }
+                #endif
+            }
         #else
-            WindowGroup("Horizon") { Home() }
+            WindowGroup("Horizon") {
+                #if targetEnvironment(simulator)
+                    if CommandLine.arguments.contains("--store-test") {
+                        Color.clear
+                    } else {
+                        Home().horizonTheme().modifier(HorizonArrival())
+                    }
+                #else
+                    Home().horizonTheme().modifier(HorizonArrival())
+                #endif
+            }
         #endif
         #if os(macOS)
-            MenuBarExtra(
-                "Horizon",
-                systemImage: HostStatus.shared.session == nil
-                    ? "sun.horizon" : "rectangle.inset.filled.and.person.filled"
-            ) {
-                HostPanel()
+            Window("Mac Health", id: "server-health") { ServerHealth().horizonTheme().toolbar(removing: .title) }
+                .defaultSize(width: 510, height: 690)
+                .defaultLaunchBehavior(.suppressed)
+                .restorationBehavior(.disabled)
+            MenuBarExtra(isInserted: .constant(!isTestHost)) {
+                HostPanel().horizonTheme()
+            } label: {
+                if HostStatus.shared.monitoring
+                    || (HostStatus.shared.session == nil && !HomeServer.shared.monitoringPeers.isEmpty)
+                {
+                    Image(systemName: "waveform.path.ecg").accessibilityLabel("Read-only monitoring")
+                } else if HostStatus.shared.session != nil {
+                    Image(systemName: "rectangle.inset.filled.and.person.filled").accessibilityLabel(
+                        "Sharing session")
+                } else if !ServerWatch.shared.issues.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityLabel(
+                        ServerWatch.shared.status)
+                } else if TaskWatch.shared.status?.needsReview == true {
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityLabel(TaskWatch.shared.label)
+                } else if !Watchlist.shared.missing.isEmpty {
+                    Image(systemName: "exclamationmark.triangle.fill").accessibilityLabel(
+                        Watchlist.shared.headline)
+                } else if menuReading != "Off", let metrics = ServerWatch.shared.latest?.vitals {
+                    switch menuReading {
+                    case "Summary": Text(metrics.menuSummary).monospacedDigit()
+                    case "CPU": Text("CPU " + VitalText.percent(metrics.cpu))
+                    case "Battery":
+                        if let level = metrics.battery {
+                            Text("\(level)%").accessibilityLabel("Battery \(level) percent")
+                        } else {
+                            Image(nsImage: BrandMark.menuIcon).accessibilityLabel(Text(verbatim: macName))
+                        }
+                    case "Temperature": Text(metrics.cpuC.map { "\($0)°C" } ?? metrics.heatLabel)
+                    default:
+                        Text("↓ " + VitalText.speed(metrics.download) + "  ↑ " + VitalText.speed(metrics.upload))
+                    }
+                } else if HostStatus.shared.standbyOn || HostStatus.shared.readyCount > 0 {
+                    Image(nsImage: BrandMark.menuIcon).accessibilityLabel("Ready for trusted devices")
+                } else {
+                    Image(nsImage: BrandMark.menuIcon).accessibilityLabel(Text(verbatim: macName))
+                }
             }.menuBarExtraStyle(.window)
         #endif
     }
 }
 
 struct Home: View {
+    private static let keychainIssue = "Couldn’t open trusted devices. Unlock Keychain and try again."
     @Environment(\.scenePhase) private var phase
     @State private var live = CommandLine.arguments.contains("--demo")
-    @State private var issue: String?
-    @State private var flow = ConnectionFlow<Request>.idle
-    @State private var armedInSession: Request?
+    #if os(macOS)
+        private let server = HomeServer.shared
+        private var issue: String? {
+            get { server.issue }
+            nonmutating set { server.issue = newValue }
+        }
+        private var flow: ConnectionFlow<Request> {
+            get { server.flow }
+            nonmutating set { server.flow = newValue }
+        }
+        private var armedInSession: Request? {
+            get { server.armedInSession }
+            nonmutating set { server.armedInSession = newValue }
+        }
+        private var devices: [TrustedDevice] { server.devices }
+        private var viewerIdentity: DeviceIdentity? { server.identity }
+        private var loaded: Bool { server.loaded }
+        private var standbyRequest: Request? { server.standbyRequest }
+        private var suspension: StandbySuspension { server.suspension }
+        private var editing: Bool {
+            pairing != nil || live || setupControl || editSaved || confirmForget || confirmWorkspace || editBackup
+        }
+        private func reload() { server.reload() }
+    #else
+        @State private var issue: String?
+        @State private var flow = ConnectionFlow<Request>.idle
+        @State private var armedInSession: Request?
+        @State private var devices: [TrustedDevice] = []
+        @State private var loaded = false
+        @State private var viewerIdentity: DeviceIdentity?
+        @State private var refresh = 0
+        private func reload() { refresh += 1 }
+    #endif
+    #if os(iOS)
+        @State private var viewerMemory = ViewerMemory()
+        @State private var reminder: ReminderReview?
+        @State private var requestedMonitor: TrustedDevice?
+
+        private var canShowReminder: Bool {
+            flow.current == nil && flow.recovery == nil && pairing == nil && !live && !editSaved && !confirmForget
+        }
+
+        private func receiveReminder() {
+            let inbox = ReminderInbox.shared
+            guard let item = inbox.pending else { return }
+            guard canShowReminder, ContinuousClock.now - item.opened < .seconds(30) else {
+                inbox.pending = nil
+                return
+            }
+            guard phase == .active, loaded else { return }
+            inbox.pending = nil
+            reminder = item
+        }
+
+        private func openRequestedMonitor() {
+            guard let target = requestedMonitor else { return }
+            requestedMonitor = nil
+            guard canShowReminder, phase == .active, loaded else { return }
+            guard !target.isViewer, let (_, saved) = try? PairSecret.restore(host: false, peer: target.peer),
+                saved.matches(target.key), devices.contains(where: { $0.id == target.id && $0.key.matches(saved) })
+            else {
+                issue = "This pairing changed. Choose your Mac again."
+                reload()
+                return
+            }
+            let current = TrustedDevice(peer: target.peer, key: saved, settings: nil)
+            selected = current
+            connectViewer(current, statusOnly: true)
+        }
+
+        // Never persist an intent or reuse it after another connection.
+        private func handleShortcut() {
+            guard let date = ShortcutLaunch.shared.request else { return }
+            guard canShowReminder, reminder == nil, requestedMonitor == nil, ReminderInbox.shared.pending == nil
+            else {
+                ShortcutLaunch.shared.request = nil
+                return
+            }
+            guard loaded, phase == .active else { return }
+            ShortcutLaunch.shared.request = nil
+            guard ContinuousClock.now - date < .seconds(10) else { return }
+            let favorites = devices.filter(\.favorite)
+            let candidates = devices.count == 1 ? devices : favorites
+            guard candidates.count == 1, let target = candidates.first else {
+                issue =
+                    devices.isEmpty
+                    ? "Pair your Mac first." : "Choose one favorite Mac to use this shortcut."
+                return
+            }
+            guard !target.isViewer, let (_, current) = try? PairSecret.restore(host: false, peer: target.peer),
+                current.matches(target.key)
+            else { return }
+            selected = target
+            connectViewer(target, statusOnly: ShortcutLaunch.shared.monitoring)
+        }
+    #endif
     private static let recoveryLog = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "org.example.Horizon", category: "Recovery")
     private var mayRecover: Bool {
@@ -41,34 +235,33 @@ struct Home: View {
             standbyRequest == nil || !suspension.paused
         #endif
     }
-    @State private var loaded = false
-    @State private var hostName: String?
+    @State private var selected: TrustedDevice?
     @State private var editSaved = false
-    @State private var hostPrefs: ViewerSettings?
-    @State private var viewerID = ""
-    @State private var hostAddress: String?
-    @State private var savedRoute: String?
-    @State private var showStandby = false
+    private var viewerID: String { selected?.peer ?? "" }
+    private var hostPrefs: ViewerSettings? { selected?.settings }
+    private var hostName: String? { selected?.title }
     @State private var setupControl = false
+    @State private var confirmWorkspace = false
+    @State private var editBackup = false
     @State private var pairing: PairRole?
+    @State private var chooseSource = false
     @State private var tested = false
-    @State private var savedPin = ""
+    private func forgetDevice(_ target: TrustedDevice) throws { try target.forget() }
     @State private var confirmForget = false
-    @State private var paired: (String, PairSecret)?
-    @State private var viewerIdentity: DeviceIdentity?
 
-    private func connectViewer() {
-        guard let (pin, key) = paired else {
-            pairing = .viewer
-            return
-        }
-        // The scanner belongs only to an explicit scan. Saved Connect goes
-        // straight to the listener and revalidates both identities there.
+    private func connectViewer(
+        _ device: TrustedDevice, statusOnly: Bool = false, afterFallback: Bool = false,
+        approval: DesktopApproval? = nil, handoff: Bool = false
+    ) {
+        guard !device.isViewer else { return }
+        let measure = !handoff && (statusOnly || device.healthOnly) ? MonitorOpening() : nil
+        let pin = device.peer
+        let key = device.key
         guard let viewerIdentity, viewerIdentity.fingerprint != pin else {
             issue = "Unable to open the saved identity. Unlock your device and try again."
             return
         }
-        guard let address = Nearby.addresses.first ?? (key.acceptsRemote ? key.privateAddress : nil) else {
+        guard let address = Nearby.pairingAddresses.first ?? (key.acceptsRemote ? key.privateAddress : nil) else {
             issue = "Join your Mac’s Wi-Fi, then choose Connect."
             return
         }
@@ -76,82 +269,124 @@ struct Home: View {
         flow = .session(
             Request(
                 device: viewerIdentity, pin: pin, address: address, host: false,
-                secret: key, macInitiates: true, searchDeadline: RecoveryPlan.searchDeadline(routed: false)))
+                secret: key, macInitiates: true,
+                searchDeadline: RecoveryPlan.viewerDeadline(
+                    internet: InternetDiscovery.canFindHost(key), fallback: FallbackOffer.enabled,
+                    routed: key.acceptsRemote && key.lastRoute != nil),
+                statusOnly: statusOnly || device.healthOnly, afterFallback: afterFallback,
+                approval: statusOnly || device.healthOnly ? nil : approval,
+                monitorOpening: measure))
     }
     #if os(macOS)
-        @State private var suspension = StandbySuspension()
-        private var standbyRequest: Request? {
-            if let waiting = flow.recovery, waiting.standby != nil { return waiting }
-            guard let current = flow.current, current.host else { return nil }
-            return current.standby != nil ? current : armedInSession
-        }
-
-        private func endStandby(
-            message: String? = "Standby ended. Check the time limit, attempts and screen access."
-        ) {
-            guard let gate = standbyRequest?.standby else { return }
-            gate.cancel()
-            HostStatus.shared.session?.stop()
-            armedInSession = nil
-            flow = .idle
-            issue = message
-        }
-
-        // Pause discovery as well as capture. On return, the only path back
-        // is a fresh request, a Keychain check and a new passphrase challenge.
-        private func pauseStandby(_ reason: StandbySuspension.Reason) {
-            suspension.pause(reason)
-            guard let source = standbyRequest, let gate = source.standby else {
-                HostStatus.shared.session?.stop()
+        private func toggleAvailability(_ device: TrustedDevice) {
+            guard device.isViewer, let owner = viewerIdentity?.fingerprint, StandbyAccess.unlocked else {
+                issue = "Unlock this Mac to change device settings."
                 return
             }
-            guard gate.whileOpen, gate.available else {
-                endStandby(message: "Timed standby ended when the Mac became unavailable.")
-                return
-            }
-            HostStatus.shared.session?.stop()
-            armedInSession = nil
-            flow = .recovering(
-                Request(
-                    device: source.device, pin: source.pin, address: source.secret.privateAddress ?? "",
-                    host: true, secret: source.secret, macInitiates: true,
-                    recoveryDeadline: RecoveryPlan.deadline(remote: true), standby: gate))
-        }
-
-        private func resumeStandby(_ reason: StandbySuspension.Reason) {
-            if standbyRequest != nil && !StandbyAccess.ready { suspension.pause(.unavailable) }
-            suspension.resume(reason)
-        }
-
-        private func monitorStandby(_ gate: RemoteStandby) async {
-            while !Task.isCancelled && standbyRequest?.standby === gate {
-                guard gate.available else {
-                    endStandby()
-                    return
-                }
-                if !StandbyAccess.unlocked {
-                    if !suspension.paused { pauseStandby(.unavailable) }
-                } else if !CGPreflightScreenCaptureAccess() {
-                    endStandby(message: "Standby ended because Horizon no longer has Screen Recording access.")
-                    return
+            do {
+                if let gate = RemoteStandby.restore(device.key, owner: owner) {
+                    try gate.turnOff()
                 } else {
-                    suspension.resume(.unavailable)
+                    _ = try RemoteStandby.enable(device.key, owner: owner)
                 }
-                try? await Task.sleep(for: .seconds(1))
-            }
+                issue = nil
+            } catch { issue = "Couldn’t update this device. Check Keychain and try again." }
+            reload()
         }
     #endif
+    private var monitorsForDashboard: Set<String> {
+        #if os(macOS)
+            return server.monitors.union(server.monitoringPeers.keys)
+        #else
+            []
+        #endif
+    }
+    private var availablePeersForDashboard: Set<String> {
+        #if os(macOS)
+            server.desktops
+        #else
+            []
+        #endif
+    }
+    private func perform(_ device: TrustedDevice, _ action: StartScreen.Action) {
+        selected = device
+        switch action {
+        case .checkStatus: connectViewer(device, statusOnly: true)
+        case .start, .chooseSource:
+            chooseSource = action == .chooseSource
+            if device.isViewer { pairing = .host } else { connectViewer(device) }
+        case .manage: editSaved = true
+        case .workspace: confirmWorkspace = true
+        case .backup: editBackup = true
+        case .availability:
+            #if os(macOS)
+                toggleAvailability(device)
+            #endif
+        case .forget: confirmForget = true
+        case .refresh: reload()
+        }
+    }
+
+    #if os(macOS)
+        @State private var nextDeviceAction: StartScreen.Action?
+
+        // Wait for the settings sheet to finish dismissing before presenting
+        // a display picker or pairing sheet on the same window.
+        private func finishDeviceSettings() {
+            defer { nextDeviceAction = nil }
+            guard let nextDeviceAction, let selected,
+                let current = devices.first(where: { $0.id == selected.id && $0.key.matches(selected.key) })
+            else { return }
+            perform(current, nextDeviceAction)
+        }
+    #endif
+
+    private func resumeViewer(
+        _ request: Request, statusOnly: Bool, afterFallback: Bool, approval: DesktopApproval?
+    ) {
+        guard request.statusOnly || statusOnly || request.secret.isStored, !request.host,
+            flow.finish(from: request)
+        else { return }
+        guard let saved = try? PairSecret.restore(host: false, peer: request.pin),
+            saved.0 == request.pin, !request.secret.isStored || saved.1.matches(request.secret)
+        else {
+            issue = "Pair this Mac again to connect."
+            return
+        }
+        // On the very first pairing the dashboard has not yet reloaded any identities.
+        #if os(iOS)
+            if viewerIdentity == nil { viewerIdentity = request.device }
+        #endif
+        connectViewer(
+            TrustedDevice(peer: saved.0, key: saved.1, settings: nil), statusOnly: statusOnly,
+            afterFallback: afterFallback && request.statusOnly != statusOnly, approval: approval, handoff: true)
+
+    }
+
     var body: some View {
-        Group {
+        // Keep one lifecycle owner across Home, pairing and recovery. A Group
+        // forwards our scene modifiers into the changing navigation hierarchy.
+        ZStack {
             if let request = flow.current {
                 Connected(
-                    request: request, armedInSession: $armedInSession,
+                    request: request,
+                    armedInSession: Binding(get: { armedInSession }, set: { armedInSession = $0 }),
                     scanAgain: {
                         guard !request.host, flow.finish(from: request) else { return }
                         issue = nil
                         pairing = .rescan
                     },
+                    resumeFromStatus: { resumeViewer(request, statusOnly: $0, afterFallback: $1, approval: $2) },
                     recover: { value in
+                        // A stored approval always comes back through the dashboard.
+                        // Reload the current key and require a fresh biometric challenge.
+                        if value.host, value.standby?.saved == true {
+                            guard flow.finish(from: request) else { return }
+                            value.standby?.cancel()
+                            armedInSession = nil
+                            issue = nil
+                            return
+                        }
                         if flow.interrupt(from: request, retry: value) {
                             armedInSession = nil
                             Self.recoveryLog.notice("Transport interrupted. Scheduling rediscovery.")
@@ -159,22 +394,37 @@ struct Home: View {
                     }
                 ) { error in
                     guard flow.finish(from: request) else { return }
+                    // Disconnect ends the stream. A saved grant is reloaded
+                    // from Keychain on the dashboard, never from a stale task.
                     armedInSession?.standby?.cancel()
                     armedInSession = nil
                     request.standby?.cancel()
                     issue = error
                 }
                 #if os(iOS)
+                    .environment(viewerMemory)
                     .modifier(ViewerMount(presentation: request.presentation))
                 #endif
                 .id(request.id)
             } else if let recovering = flow.recovery {
                 if mayRecover {
-                    RecoverConnection(previous: recovering) { result, error in
+                    RecoverConnection(
+                        previous: recovering
+                    ) { result, error in
+                        guard recovering.statusOnly == (result?.statusOnly ?? recovering.statusOnly) else {
+                            if flow.resume(from: recovering, next: nil) { issue = "Status check ended." }
+                            return
+                        }
                         guard flow.resume(from: recovering, next: result) else { return }
                         if result != nil {
                             Self.recoveryLog.notice("Retrying connection. Peer verification required.")
                         } else {
+                            #if os(macOS)
+                                if let gate = recovering.standby {
+                                    server.disable(gate, message: error)
+                                    return
+                                }
+                            #endif
                             recovering.standby?.cancel()
                             Self.recoveryLog.notice("Recovery ended without a new connection.")
                         }
@@ -183,10 +433,10 @@ struct Home: View {
                 } else {
                     #if os(macOS)
                         RecoveryStatus(request: recovering, verifying: false, paused: true) {
-                            endStandby(message: nil)
+                            server.endStandby(message: nil)
                         }
                     #else
-                        Color.black.ignoresSafeArea()
+                        SessionPrivacyCover()
                     #endif
                 }
             } else if live {
@@ -196,110 +446,155 @@ struct Home: View {
                 }
             } else {
                 StartScreen(
-                    paired: !savedPin.isEmpty, issue: issue,
-                    share: { pairing = .host }, connect: connectViewer, manual: { pairing = .manual },
-                    setup: { setupControl = true }, forget: { confirmForget = true },
+                    devices: devices, availablePeers: availablePeersForDashboard, monitoring: monitorsForDashboard,
+                    issue: issue,
+                    retryID: (issue?.contains("ended the session") == false && issue != "Sharing stopped.")
+                        ? selected?.id : nil,
+                    share: {
+                        selected = nil
+                        pairing = .newViewer
+                    },
+                    connect: {
+                        selected = nil
+                        pairing = .viewer
+                    }, manual: { pairing = .manual },
+                    setup: { setupControl = true },
                     demo: {
                         issue = nil
                         live = true
-                    }, canRoute: paired?.1.acceptsRemote == true, remote: { pairing = .remote },
-                    hostName: hostName, manage: { editSaved = true }, savedSettings: hostPrefs,
-                    viewerAddress: paired?.1.privateAddress, hostAddress: hostAddress,
-                    standby: { showStandby = true }, scanAgain: { pairing = .rescan }
-                ).opacity(loaded ? 1 : 0).disabled(!loaded)
-                    .overlay {
-                        if !loaded { ProgressView("Opening Horizon…").controlSize(.small) }
-                    }
-                    #if os(macOS)
-                        .sheet(isPresented: $setupControl) { ControlSetup() }
-                        .sheet(isPresented: $showStandby) {
-                            if let hostPrefs {
-                                StandbySetup(
-                                    name: hostName ?? "your viewer", settings: hostPrefs, route: savedRoute
-                                ) {
-                                    value in
-                                    issue = nil
-                                    showStandby = false
-                                    flow = .recovering(value)
+                    },
+                    action: perform
+                )
+                #if os(iOS)
+                    .onAppear { viewerMemory.clear() }
+                #endif
+                .opacity(loaded ? 1 : 0).disabled(!loaded)
+                .overlay {
+                    if !loaded { ProgressView("Getting ready…").controlSize(.small) }
+                }
+                #if os(macOS)
+                    .sheet(isPresented: $setupControl) { ControlSetup() }
+                    .sheet(isPresented: $editBackup) {
+                        if let selected {
+                            BackupDisplaySheet(device: selected) { backup in
+                                guard let owner = viewerIdentity?.fingerprint else {
+                                    throw CocoaError(.userCancelled)
                                 }
+                                try selected.key.setBackupDisplay(backup, owner: owner)
+                                server.endMonitoring(selected.peer)
+                                reload()
                             }
-                        }
-                        .sheet(isPresented: $editSaved) {
-                            if let saved = hostPrefs {
-                                RememberViewer(
-                                    device: hostName ?? "Viewer", fingerprint: viewerID, saved: true,
-                                    display: saved.display, canControl: MacControlAccess.current == .ready,
-                                    save: { value in
-                                        do {
-                                            try PairSecret.editSavedViewer(peer: viewerID, preferences: value)
-                                            hostPrefs = value
-                                            hostName = value.name.isEmpty ? "your viewer" : value.name
-                                        } catch { issue = String(describing: error) }
-                                        return true
-                                    },
-                                    remove: {
-                                        do {
-                                            try PairSecret.remove(host: true)
-                                            hostPrefs = nil
-                                            hostName = nil
-                                            viewerID = ""
-                                        } catch { issue = String(describing: error) }
-                                    }, draft: saved)
-                            }
-                        }
-                    #endif
-                    .confirmationDialog(
-                        "Remove this Mac and its saved pairing?", isPresented: $confirmForget,
-                        titleVisibility: .visible
-                    ) {
-                        Button("Forget Mac", role: .destructive) {
-                            do {
-                                try PairSecret.remove(host: false)
-                                paired = nil
-                                viewerIdentity = nil
-                                savedPin = ""
-                                issue = nil
-                            } catch { issue = String(describing: error) }
                         }
                     }
-                    .task(id: pairing) {
-                        guard pairing == nil else { return }
-                        defer { if !Task.isCancelled { loaded = true } }
+                    .alert("Use Phone Workspace for this device?", isPresented: $confirmWorkspace) {
+                        Button("Use Phone Workspace") {
+                            guard let selected, let owner = viewerIdentity?.fingerprint,
+                                StandbyAccess.unlocked
+                            else { return }
+                            do {
+                                try selected.key.chooseWorkspace(owner: owner)
+                                issue = nil
+                                reload()
+                            } catch {
+                                issue = String(describing: error)
+                                if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
+                            }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text(
+                            "Your phone will use a new virtual display instead of your saved screen. This Mac must be awake and unlocked. Control still applies across the Mac. Audio starts off. Reconnect once on the same Wi-Fi, then review monitoring permissions in Devices."
+                        )
+                    }
+                    .sheet(isPresented: $editSaved, onDismiss: finishDeviceSettings) {
+                        if let saved = hostPrefs, let viewer = selected {
+                            RememberViewer(
+                                device: hostName ?? "Viewer", fingerprint: viewerID, saved: true,
+                                display: saved.display, desktop: !saved.monitorOnly,
+                                hasBiometricGrant: selected?.key.hasBiometricGrant == true,
+                                hasBackup: selected?.key.backupDisplay != nil,
+                                approval: selected?.key.statusApproval,
+                                enabled: viewer.key.remoteAccessOn,
+                                managed: viewer, perform: { nextDeviceAction = $0 },
+                                save: { value in
+                                    do {
+                                        try PairSecret.editSavedViewer(peer: viewerID, preferences: value)
+                                        return true
+                                    } catch { return false }
+                                },
+                                remove: {
+                                    do {
+                                        guard let selected else { return false }
+                                        try forgetDevice(selected)
+                                        reload()
+                                        return true
+                                    } catch { return false }
+                                }, draft: saved)
+                        }
+                    }
+                #endif
+                .confirmationDialog(
+                    selected?.isViewer == true
+                        ? "Revoke access for \(selected?.title ?? "this device")?"
+                        : "Forget \(selected?.title ?? "this Mac") on this device?", isPresented: $confirmForget,
+                    titleVisibility: .visible
+                ) {
+                    Button(selected?.isViewer == true ? "Revoke Access" : "Forget Mac", role: .destructive) {
                         do {
-                            let (saved, identity) = try await Task.detached {
-                                let saved = try PairSecret.restore(host: false)
-                                return (saved, try saved.map { _ in try DeviceIdentity.local() })
+                            guard let selected else { return }
+                            try forgetDevice(selected)
+                            issue = nil
+                            reload()
+                        } catch { issue = "Couldn’t remove access. Unlock Keychain and check Devices again." }
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text(
+                        selected?.isViewer == true
+                            ? "This ends access to this Mac, even if the device is missing. It must pair again in person."
+                            : "To reconnect, pair again on the same network.")
+                }
+                #if os(iOS)
+                    .task(id: refresh) {
+                        do {
+                            let (list, identity) = try await Task.detached(priority: .userInitiated) {
+                                let computers = try PairSecret.devices(host: false)
+                                let result = computers.map { TrustedDevice(peer: $0.0, key: $0.1, settings: nil) }
+                                let identity = computers.isEmpty ? nil : try DeviceIdentity.local()
+                                return (
+                                    result.sorted { a, b in
+                                        if a.favorite != b.favorite { return a.favorite }
+                                        return a.title.localizedStandardCompare(b.title) == .orderedAscending
+                                    }, identity
+                                )
                             }.value
                             try Task.checkCancellation()
+                            if issue == Self.keychainIssue { issue = nil }
                             viewerIdentity = identity
-                            paired = saved
-                            savedPin = saved?.0 ?? ""
-                            #if os(macOS)
-                                let record = try await Task.detached {
-                                    () -> (String, ViewerSettings, String?, String?)? in
-                                    guard let stored = try PairSecret.restore(host: true) else { return nil }
-                                    return (
-                                        stored.0, stored.1.settings(for: try DeviceIdentity.local().fingerprint),
-                                        stored.1.privateAddress, stored.1.lastRoute
-                                    )
-                                }.value
-                                try Task.checkCancellation()
-                                viewerID = record?.0 ?? ""
-                                hostPrefs = record?.1
-                                hostAddress = record?.2
-                                savedRoute = record?.3
-                                hostName = hostPrefs.map { $0.name.isEmpty ? "your viewer" : $0.name }
-                            #endif
-                        } catch is CancellationError {} catch { issue = String(describing: error) }
-                    }
-                    .sheet(item: $pairing) { role in
-                        PairSheet(role: role) { value in
-                            guard role == pairing else { return }
-                            pairing = nil
-                            issue = nil
-                            flow = .session(value)
+                            devices = list
+                            if let active = selected, !list.contains(where: { $0.id == active.id }) {
+                                selected = nil
+                            }
+                            loaded = true
+                        } catch is CancellationError { return } catch {
+                            guard !Task.isCancelled else { return }
+                            issue = Self.keychainIssue
+                            devices = []
                         }
+                        loaded = true
                     }
+                #endif
+                .sheet(item: $pairing, onDismiss: { if flow.current == nil { reload() } }) { role in
+                    PairSheet(role: role, selectedPeer: selected?.peer) { value in
+                        guard role == pairing else { return }
+                        pairing = nil
+                        issue = nil
+                        var request = value
+                        request.chooseSource = role == .host && chooseSource
+                        chooseSource = false
+                        flow = .session(request)
+                    }
+                }
             }
         }
         #if targetEnvironment(simulator)
@@ -330,68 +625,55 @@ struct Home: View {
             }
         #endif
         #if os(macOS)
-            .frame(minWidth: 560, minHeight: 400)
+            .frame(
+                minWidth: 560, minHeight: 400
+            )
             .task(id: standbyRequest?.standby?.id) {
-                if let gate = standbyRequest?.standby { await monitorStandby(gate) }
+                if let gate = standbyRequest?.standby { await server.monitorStandby(gate) }
+            }
+            .onAppear { server.start() }
+            .onChange(of: editing, initial: true) { server.editing = editing }
+            .onChange(of: devices.map(\.id)) {
+                if let selected, !devices.contains(where: { $0.id == selected.id }) { self.selected = nil }
             }
             .onChange(of: standbyRequest?.standby?.id, initial: true) {
                 HostStatus.shared.standbyOn = standbyRequest?.standby != nil
+                HostStatus.shared.waitingFor = standbyRequest.map {
+                    TrustedDevice.name(peer: $0.pin, settings: $0.secret.settings(for: $0.device.fingerprint))
+                }
+                HostStatus.shared.stopAccess = standbyRequest == nil ? nil : { server.endStandby(message: nil) }
             }
-            .onDisappear {
-                HostStatus.shared.standbyOn = false
-            }
-            .onReceive(NotificationCenter.default.publisher(for: PairSecret.revocationNotice(host: true))) { _ in
-                endStandby(message: "Standby ended because the viewer was removed.")
-            }
-            .onReceive(
-                DistributedNotificationCenter.default().publisher(
-                    for: Notification.Name("com.apple.screenIsLocked"))
-            ) { _ in
-                pauseStandby(.locked)
-            }
-            .onReceive(
-                DistributedNotificationCenter.default().publisher(
-                    for: Notification.Name("com.apple.screenIsUnlocked"))
-            ) { _ in
-                resumeStandby(.locked)
-            }
-            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) {
-                _ in
-                pauseStandby(.sleeping)
-            }
-            .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) {
-                _ in
-                resumeStandby(.sleeping)
-            }
-            .onReceive(
-                NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidSleepNotification)
-            ) { _ in
-                pauseStandby(.displayAsleep)
-            }
-            .onReceive(
-                NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.screensDidWakeNotification)
-            ) { _ in
-                resumeStandby(.displayAsleep)
-            }
-            .onReceive(
-                NSWorkspace.shared.notificationCenter.publisher(
-                    for: NSWorkspace.sessionDidResignActiveNotification)
-            ) { _ in
-                pauseStandby(.inactiveUser)
-            }
-            .onReceive(
-                NSWorkspace.shared.notificationCenter.publisher(
-                    for: NSWorkspace.sessionDidBecomeActiveNotification)
-            ) { _ in
-                resumeStandby(.inactiveUser)
-            }
+            .modifier(MonitoringToolbar(includeSession: flow.current == nil))
         #else
             .privacySensitive()
-            .overlay { if phase != .active && flow.current != nil { Color.black.ignoresSafeArea() } }
+            .overlay { if phase == .background && flow.current != nil { SessionPrivacyCover() } }
+            .onChange(of: ShortcutLaunch.shared.request, initial: true) { handleShortcut() }
+            .onChange(of: ReminderInbox.shared.pending?.id, initial: true) { receiveReminder() }
+            .sheet(item: $reminder, onDismiss: openRequestedMonitor) { item in
+                ReminderSheet(review: item, devices: devices) { device in
+                    guard item.target.includes(device.id), reminder?.id == item.id else { return }
+                    requestedMonitor = device
+                    reminder = nil
+                }
+            }
+            .onChange(of: loaded) {
+                receiveReminder()
+                handleShortcut()
+            }
             .onChange(of: phase) { _, new in
+                if new == .active {
+                    if issue == Self.keychainIssue, flow.current == nil, flow.recovery == nil, pairing == nil {
+                        reload()
+                    } else {
+                        receiveReminder()
+                        handleShortcut()
+                    }
+                }
                 if new == .background {
+                    requestedMonitor = nil
+                    reminder = nil
                     live = false
-                    pairing = nil
+                    if pairing != .rescan && pairing != .viewer { pairing = nil }
                     // The viewer owns PiP and suspension. Only discard an
                     // unsaved retry here, never a running session.
                     if flow.recovery?.secret.isStored == false { flow = .idle }
@@ -402,6 +684,22 @@ struct Home: View {
 }
 
 #if os(iOS)
+    struct SessionPrivacyCover: View {
+        @Environment(\.scenePhase) private var phase
+        var body: some View {
+            ZStack {
+                HorizonStyle.canvas.ignoresSafeArea()
+                VStack(spacing: 16) {
+                    BrandMark(size: 68)
+                    if phase != .active {
+                        Label("Session private", systemImage: "lock")
+                            .font(.headline).foregroundStyle(HorizonStyle.secondaryText)
+                    }
+                }
+            }.allowsHitTesting(false)
+        }
+    }
+
     /// SwiftUI can mount a second copy of a request during the app switch.
     /// Keep its entire lifecycle inert, including audio and suspension handlers.
     private struct ViewerMount: ViewModifier {
@@ -414,7 +712,7 @@ struct Home: View {
                 if ownsSession {
                     content
                 } else {
-                    Color.black.ignoresSafeArea()
+                    SessionPrivacyCover()
                 }
             }
             .task(id: phase) {
@@ -604,6 +902,7 @@ struct DesktopCanvas: View {
     let surface: Surface
     let label: String
     let compare: Bool
+    var videoSize: StreamQuality = .hd
     @Binding var zoom: Double
     @Binding var pan: CGSize
     @GestureState private var scale = 1.0
@@ -614,8 +913,9 @@ struct DesktopCanvas: View {
         GeometryReader { geo in
             let viewport = Viewport(
                 size: geo.size, zoom: zoom * scale,
-                pan: CGSize(width: pan.width + offset.width, height: pan.height + offset.height))
-            let rect = viewport.frame
+                pan: CGSize(width: pan.width + offset.width, height: pan.height + offset.height), source: videoSize
+            )
+            let rect = viewport.videoFrame
             ZStack(alignment: .topLeading) {
                 CanvasView(surface: surface).frame(width: rect.width, height: rect.height)
                     .position(x: rect.midX, y: rect.midY).accessibilityLabel(label + " desktop")
@@ -623,7 +923,10 @@ struct DesktopCanvas: View {
                     Text(label).font(.caption).padding(6).background(.black.opacity(0.75)).foregroundStyle(.white)
                 }
                 if let touch {
-                    Circle().stroke(.orange, lineWidth: 3).frame(width: 24, height: 24).position(touch)
+                    Circle().stroke(HorizonStyle.pointer, lineWidth: 3).shadow(color: .black, radius: 2).frame(
+                        width: 24, height: 24
+                    ).position(
+                        touch)
                 }
             }.frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 .clipped().contentShape(Rectangle())

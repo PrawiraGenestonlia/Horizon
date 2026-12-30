@@ -9,7 +9,20 @@ import os
     private var format: CMVideoFormatDescription?
     private var parameters: [Data] = []
     private var needsKey = true
+    private nonisolated let waitingForSync = OSAllocatedUnfairLock(initialState: false)
+    nonisolated var needsRefresh: Bool { waitingForSync.withLock { $0 } && !paused }
     private var stopped = false
+    private var shielded = false
+    /// Discard queued and displayed pixels on a phone lock. This is separate
+    /// from the AVKit pause flag, which the system can change during teardown.
+    public func protectDisplay(_ protected: Bool) {
+        guard !stopped, shielded != protected else { return }
+        shielded = protected
+        needsKey = true
+        if protected {
+            layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        }
+    }
     private nonisolated let frozen = OSAllocatedUnfairLock(initialState: false)
     public nonisolated var paused: Bool {
         get { frozen.withLock { $0 } }
@@ -20,7 +33,7 @@ import os
     }
 
     func enqueue(_ packet: Packet) throws -> Bool {
-        guard !stopped else { return false }
+        guard !stopped, !shielded else { return false }
         let renderer = layer.sampleBufferRenderer
         if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             renderer.flush()
@@ -41,8 +54,12 @@ import os
         else {
             throw Failure.invalid("Unexpected video dimensions")
         }
-        if needsKey && !packet.key { return false }
+        if needsKey && !packet.key {
+            waitingForSync.withLock { $0 = true }
+            return false
+        }
         guard renderer.isReadyForMoreMediaData else {
+            waitingForSync.withLock { $0 = true }
             // Discard dependent frames rather than feeding a broken reference chain.
             needsKey = true
             return false
@@ -50,6 +67,7 @@ import os
         let sample = try packet.sample(format: format, timestamp: CMClockGetTime(CMClockGetHostTimeClock()))
         sample.sampleAttachments[0][.displayImmediately] = true
         renderer.enqueue(sample)
+        if needsKey { waitingForSync.withLock { $0 = false } }
         needsKey = false
         return true
     }

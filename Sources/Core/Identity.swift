@@ -82,12 +82,13 @@ public struct DeviceIdentity: @unchecked Sendable {
         return seq(body, sig, field(3, Data([0]) + signature))
     }
 
-    func parameters(peer: String, queue: DispatchQueue) throws -> NWParameters {
+    func parameters(peer: String, queue: DispatchQueue, quic: Bool = false) throws -> NWParameters {
         guard peer.count == 64, peer.allSatisfy({ $0.isHexDigit }), peer != fingerprint,
             let local = sec_identity_create(identity)
         else { throw Failure.invalid("Check the other device’s full fingerprint.") }
         let tls = NWProtocolTLS.Options()
-        let options = tls.securityProtocolOptions
+        let direct = NWProtocolQUIC.Options(alpn: ["horizon-direct-v1"])
+        let options = quic ? direct.securityProtocolOptions : tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
         sec_protocol_options_set_local_identity(options, local)
         sec_protocol_options_set_peer_authentication_required(options, true)
@@ -108,6 +109,20 @@ public struct DeviceIdentity: @unchecked Sendable {
                 }
                 complete(Self.pin(leaf) == peer)
             }, queue)
+        if quic {
+            direct.direction = .bidirectional
+            direct.initialMaxStreamsBidirectional = 4
+            direct.initialMaxStreamsUnidirectional = 0
+            direct.initialMaxData = 16 * 1024 * 1024
+            direct.initialMaxStreamDataBidirectionalLocal = 8 * 1024 * 1024
+            direct.initialMaxStreamDataBidirectionalRemote = 8 * 1024 * 1024
+            // An authenticated phone can park the streams for five minutes.
+            // Setup and unpaused sessions retain their shorter application deadlines.
+            direct.idleTimeout = 310_000
+            let parameters = NWParameters(quic: direct)
+            parameters.preferNoProxies = true
+            return parameters
+        }
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.connectionTimeout = 8

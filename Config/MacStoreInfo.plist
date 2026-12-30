@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>Horizon</string>
+<key>HorizonStoreHost</key><true/>
+<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+<key>HorizonPushEnvironment</key><string>$(HORIZON_PUSH_ENVIRONMENT)</string>
+<key>HorizonSetupHost</key><string>$(HORIZON_SETUP_HOST)</string>
+<key>NSBonjourServices</key><array><string>_horizon-rd._tcp</string><string>_hz-ready._tcp</string></array>
+<key>NSCameraUsageDescription</key><string>Scan another device’s pairing code. Images stay on this Mac.</string>
+<key>NSMicrophoneUsageDescription</key><string>Send your voice to a paired Mac while you hold Talk.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Pair with devices you choose and check this Mac over your network.</string>
+</dict></plist>

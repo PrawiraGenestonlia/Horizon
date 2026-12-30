@@ -20,8 +20,9 @@
         private(set) var starting = false
         var supported: Bool { controller != nil }
         var active: Bool { controller?.isPictureInPictureActive == true || floating }
+        private var shielded = false
         var automatic = true {
-            didSet { controller?.canStartPictureInPictureAutomaticallyFromInline = automatic }
+            didSet { controller?.canStartPictureInPictureAutomaticallyFromInline = automatic && !shielded }
         }
 
         func attach(audio: SessionAudio, automatic: Bool) {
@@ -38,8 +39,14 @@
             self.automatic = automatic
             if automatic { try? audio.prepareVideo() }
         }
+        func protectDisplay(_ value: Bool) {
+            shielded = value
+            frames.protectDisplay(value)
+            controller?.canStartPictureInPictureAutomaticallyFromInline = automatic && !value
+            if value { restore() }
+        }
         func start() {
-            guard let controller, !active, !starting else { return }
+            guard let controller, !shielded, !active, !starting else { return }
             audio?.mute()
             do { try audio?.prepareVideo() } catch {
                 audio?.error = "Picture in Picture can’t start while audio is unavailable."
@@ -73,6 +80,10 @@
         func pictureInPictureControllerDidStartPictureInPicture(_ player: AVPictureInPictureController) {
             guard player === controller else { return }
             starting = false
+            guard !shielded else {
+                player.stopPictureInPicture()
+                return
+            }
             floating = true
         }
         func pictureInPictureController(

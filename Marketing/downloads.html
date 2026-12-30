@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Horizon · App Store availability</title>
+<style>
+:root{color-scheme:light dark;--bg:#fcfdfc;--ink:#142539;--muted:#536276;--line:#dbe2eb;--link:#2357b9}
+@media(prefers-color-scheme:dark){:root{--bg:#111d2c;--ink:#f1f6fc;--muted:#adbdD0;--line:#314359;--link:#99beff}}
+*{box-sizing:border-box}
+body{margin:0 auto;width:min(90%,1040px);background:var(--bg);color:var(--ink);font:1.06rem/1.58 system-ui,sans-serif}
+a{color:var(--link);text-underline-offset:.2em}
+nav,footer{display:flex;align-items:center;flex-wrap:wrap;gap:1.25rem;padding-block:1.25rem;font-size:.95rem}
+nav{border-bottom:1px solid var(--line)}
+nav a:first-child{display:flex;align-items:center;gap:8px;font-size:1.28rem;font-weight:700;color:inherit;text-decoration:none;margin-right:auto}
+main{margin-block:clamp(2.5rem,7vw,5rem)}
+h1,h2{line-height:1.1;letter-spacing:-.04em;margin:0}
+h1{font-size:clamp(2.45rem,6.5vw,4.2rem)}
+h2{font-size:1.5rem}
+section{display:grid;grid-template-columns:30% 1fr;gap:1.25rem;padding-block:2rem;border-bottom:1px solid var(--line)}
+p{margin:.5rem 0 .9rem;color:var(--muted);max-width:61ch}
+details+details{border-top:1px solid var(--line)}
+summary{cursor:pointer;font-weight:600;padding-block:.8rem}
+details[open] summary{color:var(--link)}
+summary::marker{color:var(--link)}
+@media(max-width:680px){section{display:block}h2{margin-bottom:1rem}nav,footer{gap:.8rem}}
+</style></head>
+<body><nav><a href="/"><img src="icon.png" width="36" height="36" alt="">Horizon</a><a href="/help">Help</a><a href="/privacy">Privacy</a></nav>
+<main>
+<h1>Coming to the App Store</h1>
+<p>Horizon for Mac and Horizon Mac Companion have been submitted to Apple. Public downloads are not open yet. We’ll link to both apps here when they’re available.</p>
+<section><h2>What you’ll need</h2><div>Start on your Mac. The planned US price is $4.99 per month or $49.99 per year, with one 14-day trial for eligible subscribers. The iPhone and iPad companion is free. For the first pairing, connect both devices to the same local network.</div></section>
+<section><h2>Already testing?</h2><div>Use the matching builds provided for your Mac and iPhone. You’ll need macOS 26 and iOS or iPadOS 26.<p><a href="/help">Pair your devices</a></p></div></section>
+<section><h2>Need help?</h2><div>Never install an unsigned copy from a third party.<p><a href="/help#contact">Contact the project</a></p></div></section>
+</main></body></html>

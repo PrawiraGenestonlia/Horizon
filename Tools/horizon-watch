@@ -1,0 +1,45 @@
+#!/bin/bash
+# Launched explicitly by the Mac owner in Terminal, never by a network request.
+# No task arguments, output or exit codes go into the temporary directory.
+set -u
+# Passive hook. Never interpret a hook payload or emit a permission decision.
+# Only a locally watched child inherits the private, one-use signal.
+if [[ ${1:-} == --event ]]; then
+    marker=${HORIZON_NEEDS_INPUT_FILE:-}
+    [[ "$marker" == /*/horizon-task-*/run/waiting ]] || exit 0
+    directory=${marker%/*}
+    root=${directory%/*}
+    for item in "$root" "$directory" "$directory/live"; do
+        [[ -O "$item" && ! -L "$item" ]] || exit 0
+    done
+    [[ -f "$directory/live" && ! -L "$marker" ]] || exit 0
+    case ${2:-} in
+        waiting) (umask 077; set -C; : > "$marker") 2>/dev/null || true ;;
+        running) if [[ -f "$marker" && -O "$marker" && ! -s "$marker" ]]; then /bin/unlink "$marker" 2>/dev/null || true; fi ;;
+    esac
+    exit 0
+fi
+if [[ $# -lt 2 || ! -d "$1" || ! -O "$1" || -L "$1" || ${1##*/} != horizon-task-* ]]; then
+    echo "Choose Track a Command in Horizon and paste a fresh prefix before your command." >&2
+    exit 64
+fi
+folder=$1/run
+shift
+(umask 077 && /bin/mkdir "$folder") || { echo "This watch has already been used." >&2; exit 65; }
+(umask 077 && : > "$folder/live") || exit 66
+parent=$$
+(
+    while [[ -f "$folder/live" ]] && kill -0 "$parent" 2>/dev/null; do
+        /usr/bin/touch -c "$folder/live" || break
+        /bin/sleep 4
+    done
+) </dev/null >/dev/null 2>&1 &
+pulse=$!
+trap 'kill "$pulse" 2>/dev/null || true' EXIT
+# A cooperating script can create a private empty marker during a prompt.
+HORIZON_NEEDS_INPUT_FILE="$folder/waiting" "$@"
+result=$?
+state=failed
+if [[ $result == 0 ]]; then state=finished; fi
+if [[ -f "$folder/live" ]]; then /bin/mv "$folder/live" "$folder/$state" 2>/dev/null || true; fi
+exit "$result"

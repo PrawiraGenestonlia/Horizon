@@ -31,40 +31,47 @@ final class Scene {
     private let pool: CVPixelBufferPool
     private let tile: CGImage
     private var scroll = 0
-    private let background = 0x111823, ink = 0xe3edf7, mint = 0x74e9ca, blue = 0x80bcff
-    init() throws {
+    private let background = 0x18191b, ink = 0xfaf9f5, sand = 0xe7c6a0, apricot = 0xfdb470
+    private let quality: StreamQuality
+    init(quality: StreamQuality = .hd) throws {
+        self.quality = quality
         var p: CVPixelBufferPool?
         let attrs: [CFString: Any] = [
-            kCVPixelBufferWidthKey: 1920, kCVPixelBufferHeightKey: 1080,
+            kCVPixelBufferWidthKey: quality.width, kCVPixelBufferHeightKey: quality.height,
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
         ]
         try check(CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &p), "Source pool")
         pool = p!
+        // Draw glyphs at output resolution once. A resampled text fixture
+        // measures CPU image scaling instead of the video transport.
+        let w = Int((1256 * Double(quality.width) / 1920).rounded())
+        let h = Int((1440 * Double(quality.height) / 1080).rounded())
         guard
             let c = CGContext(
-                data: nil, width: 1256, height: 1440, bitsPerComponent: 8, bytesPerRow: 0,
+                data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: pixelInfo)
         else {
             throw Failure.invalid("Missing canvas")
         }
+        c.scaleBy(x: CGFloat(w) / 1256, y: CGFloat(h) / 1440)
         c.box(0, 0, 1256, 1440, background)
-        c.box(84, 0, 1, 1440, 0x303e52)
+        c.box(84, 0, 1, 1440, 0x45464a)
         for i in 0..<60 {
             let n = i / 10
             let rows: [(String, Int)] = [
-                ("// Channel 0\(n + 1)   ·   measured in samples", 0x92a7b9),
-                ("struct Wave\(n): Sendable {", 0xf596d9),
-                ("    let frequency = \(220*(n+1)).0", blue),
-                ("    let amplitude = 0.\(9-n)", blue),
+                ("// Channel 0\(n + 1)   ·   measured in samples", 0xb4b3b2),
+                ("struct Wave\(n): Sendable {", 0xbbbaa9),
+                ("    let frequency = \(220*(n+1)).0", apricot),
+                ("    let amplitude = 0.\(9-n)", apricot),
                 ("", ink),
-                ("    func value(at time: Double) -> Double {", mint),
+                ("    func value(at time: Double) -> Double {", sand),
                 ("        let phase = time * frequency * 2.0 * Double.pi", ink),
                 ("        return amplitude * sin(phase)", 0xffc27d),
                 ("    }", ink), ("}", ink),
             ]
             let y = 1421 - i * 24
-            c.label(String(format: "%3d", i + 1), 24, y, 15, 0x93a3bf)
+            c.label(String(format: "%3d", i + 1), 24, y, 15, 0xb4b3b2)
             let row = rows[i % 10]
             c.label(row.0, 110, y, 18, row.1)
             c.label(row.0, 790, y, 12, row.1)
@@ -83,38 +90,41 @@ final class Scene {
         defer { CVPixelBufferUnlockBaseAddress(image, []) }
         guard
             let c = CGContext(
-                data: CVPixelBufferGetBaseAddress(image), width: 1920, height: 1080,
+                data: CVPixelBufferGetBaseAddress(image), width: quality.width, height: quality.height,
                 bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(image),
                 space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: pixelInfo)
         else { throw Failure.invalid("Missing surface") }
-        c.box(0, 0, 1920, 1080, background)
+        c.box(0, 0, quality.width, quality.height, background)
         scroll = (scroll + speed) % 1440
-        for origin in [scroll - 420, scroll - 1860] {
-            c.draw(tile, in: CGRect(x: 0, y: origin, width: 1256, height: 1440))
+        let top = Int((Double(scroll - 420) * Double(tile.height) / 1440).rounded())
+        for origin in [top, top - tile.height, top + tile.height]
+        where origin < quality.height && origin + tile.height > 0 {
+            c.draw(tile, in: CGRect(x: 0, y: origin, width: tile.width, height: tile.height))
         }
-        c.box(0, 1020, 1920, 60, 0x202c3c)
-        c.box(0, 0, 1920, 48, 0x213349)
-        c.box(1256, 48, 1, 972, 0x38465a)
-        c.label("HORIZON    /    Wave.swift", 32, 1043, 20, ink)
-        c.label("18 pt", 110, 17, 16, mint)
-        c.label("12 pt", 790, 17, 16, mint)
-        c.label("1920 × 1080     60 Hz", 1620, 17, 17, ink)
+        c.scaleBy(x: CGFloat(quality.width) / 1920, y: CGFloat(quality.height) / 1080)
+        c.box(0, 1020, 1920, 60, 0x222325)
+        c.box(0, 0, 1920, 48, 0x2d2d2f)
+        c.box(1256, 48, 1, 972, 0x525254)
+        c.label("Wave.swift", 32, 1043, 20, ink)
+        c.label("18 pt", 110, 17, 16, sand)
+        c.label("12 pt", 790, 17, 16, sand)
+        c.label("\(quality.width) × \(quality.height)     60 Hz", 1620, 17, 17, ink)
         c.label("SIGNAL    /    440 Hz", 1312, 1043, 20, ink)
-        c.label("FRAME", 1312, 930, 18, blue)
+        c.label("FRAME", 1312, 930, 18, apricot)
         c.label(String(format: "%08llu", id), 1306, 825, 92, ink)
-        for i in 0..<12 { c.box(1312 + i * 46, 488, 1, 250, 0x304158) }
-        for i in 0..<6 { c.box(1312, 488 + i * 50, 552, 1, 0x304158) }
+        for i in 0..<12 { c.box(1312 + i * 46, 488, 1, 250, 0x39393b) }
+        for i in 0..<6 { c.box(1312, 488 + i * 50, 552, 1, 0x39393b) }
         for x in 0..<276 {
             let y = sin(Double(x) * 0.064 - Double(id) * 0.08) * 105
-            c.box(1312 + x * 2, 610 + Int(y), 2, 6, mint)
+            c.box(1312 + x * 2, 610 + Int(y), 2, 6, sand)
         }
-        c.label("EDGE DETAIL    /    1 – 6 px", 1312, 400, 18, blue)
+        c.label("EDGE DETAIL    /    1 – 6 px", 1312, 400, 18, apricot)
         for w in 1...6 {
             for i in stride(from: 0, to: 82, by: 2 * w) {
                 c.box(1312 + (w - 1) * 94 + i, 230, w, 130, ink)
             }
         }
-        c.box(1312, 116, 552, 2, blue)
+        c.box(1312, 116, 552, 2, apricot)
         c.box(1312 + Int(id * 5 % 520), 101, 32, 32, 0xffb76e)
         if let pointer {
             let x = Int(pointer.x)

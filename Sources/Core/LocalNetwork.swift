@@ -35,6 +35,28 @@ struct LANInterface {
         }
         return result.sorted { $0.name < $1.name }
     }
+    static var v6Links: [(name: String, address: IPv6Address)] {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let list else { return [] }
+        defer { freeifaddrs(list) }
+        return sequence(first: list, next: { $0.pointee.ifa_next }).compactMap { pointer in
+            let item = pointer.pointee
+            let name = String(cString: item.ifa_name)
+            guard name.hasPrefix("en") || name.hasPrefix("bridge"),
+                item.ifa_flags & UInt32(IFF_UP | IFF_RUNNING) == UInt32(IFF_UP | IFF_RUNNING),
+                let addr = item.ifa_addr, addr.pointee.sa_family == AF_INET6
+            else { return nil }
+            var bytes = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                withUnsafeBytes(of: $0.pointee.sin6_addr) { Data($0) }
+            }
+            guard IPv6Address(bytes)?.isLinkLocal == true else { return nil }
+            // Darwin can embed the scope in bytes 2–3. Use the receiving interface instead.
+            bytes[2] = 0
+            bytes[3] = 0
+            guard let v6 = IPv6Address(bytes) else { return nil }
+            return (name, v6)
+        }
+    }
     static func routed(_ connection: NWConnection) -> Bool {
         guard let path = connection.currentPath, path.status == .satisfied, !path.usesInterfaceType(.loopback),
             case .hostPort(.ipv4(let local), _) = path.localEndpoint,
@@ -73,6 +95,16 @@ struct LANInterface {
             || path.usesInterfaceType(.cellular)
     }
     static func verify(_ connection: NWConnection) -> Bool {
+        if physicalPath(connection), let path = connection.currentPath,
+            path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet),
+            case .hostPort(.ipv6(let local), _) = path.localEndpoint,
+            case .hostPort(.ipv6(let remote), _) = path.remoteEndpoint, linked(local, remote)
+        {
+            return v6Links.contains { link in
+                link.address.rawValue == local.rawValue
+                    && path.availableInterfaces.contains { $0.name == link.name }
+            }
+        }
         guard physicalPath(connection), let path = connection.currentPath, path.status == .satisfied,
             path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet),
             case .hostPort(.ipv4(let local), _) = path.localEndpoint,
@@ -87,10 +119,22 @@ struct LANInterface {
 
 public enum Nearby {
     public static var addresses: [String] { LANInterface.current.map { $0.address.debugDescription } }
+    public static var pairingAddresses: [String] {
+        let ipv4 = addresses
+        guard ipv4.isEmpty else { return ipv4 }
+        return LANInterface.v6Links.map { $0.address.debugDescription + "%" + $0.name }
+    }
+    static func localV6(_ text: String) -> IPv6Address? {
+        guard text.contains("%"), let ip = IPv6Address(text), ip.isLinkLocal, let interface = ip.interface,
+            LANInterface.v6Links.contains(where: { $0.name == interface.name })
+        else { return nil }
+        return ip
+    }
     public static var tunnelAddresses: [String] {
         LANInterface.interfaces(tunnels: true).map { $0.address.debugDescription }
     }
     public static func local(_ text: String) -> Bool {
+        if localV6(text) != nil { return true }
         guard let ip = try? privateIP(text), ip.rawValue.first != 127 else { return false }
         return LANInterface.current.contains { $0.contains(ip) }
     }
@@ -190,14 +234,22 @@ public struct ViewerReply: Equatable, Sendable {
         var raw = Data()
         raw.put(UInt64(now.timeIntervalSince1970))
         raw.put(port)
-        raw.append(contentsOf: reply.utf8)
+        if let v6 = Nearby.localV6(address) {
+            raw.append(contentsOf: "HZ6".utf8)
+            raw.append(v6.rawValue)
+            raw.append(contentsOf: pin.utf8)
+        } else {
+            raw.append(contentsOf: reply.utf8)
+        }
         guard let sealed = try AES.GCM.seal(raw, using: key(secret, mac)).combined else {
             throw Failure.invalid("Cannot prepare local discovery.")
         }
         return sealed.base64EncodedString()
     }
 
-    static func open(_ record: String, secret: PairSecret, mac: String, now: Date = Date()) throws -> Self {
+    static func open(
+        _ record: String, secret: PairSecret, mac: String, now: Date = Date(), interface: String? = nil
+    ) throws -> Self {
         guard record.utf8.count <= 240, let data = Data(base64Encoded: record) else {
             throw Failure.invalid("Invalid discovery record.")
         }
@@ -205,6 +257,18 @@ public struct ViewerReply: Equatable, Sendable {
         let time: UInt64 = try raw.read(0)
         let port: UInt16 = try raw.read(8)
         let age = now.timeIntervalSince1970 - Double(time)
+        if raw.count == 93, raw[10..<13].elementsEqual("HZ6".utf8) {
+            let pin = String(decoding: raw[29...], as: UTF8.self)
+            guard let interface, let address = IPv6Address(Data(raw[13..<29])), address.isLinkLocal,
+                port >= 1024, (-30...120).contains(age), pin.count == 64, pin.allSatisfy(\.isHexDigit),
+                secret.rememberedPeer == nil || secret.rememberedPeer == pin
+            else {
+                throw Failure.invalid("Unexpected local viewer.")
+            }
+            let scoped = address.debugDescription + "%" + interface
+            guard Nearby.localV6(scoped) != nil else { throw Failure.invalid("Local link unavailable.") }
+            return Self(pin: pin, address: scoped, port: port)
+        }
         let reply = try Invitation(scanned: String(decoding: raw.dropFirst(10), as: UTF8.self), expectMac: false)
         guard port >= 1024, (-30...120).contains(age), let ip = reply.address, reply.macInitiates,
             secret.rememberedPeer == nil || secret.rememberedPeer == reply.pin
@@ -242,7 +306,10 @@ public final class ViewerBrowser: @unchecked Sendable {
                     direct = reply
                 }
                 if let encoded = record.dictionary["reply"],
-                    let reply = try? ViewerReply.open(encoded, secret: secret, mac: mac)
+                    let reply = try? ViewerReply.open(
+                        encoded, secret: secret, mac: mac,
+                        interface: item.interfaces.first(where: { $0.type == .wifi || $0.type == .wiredEthernet })?
+                            .name)
                 {
                     if Nearby.local(reply.address) { local = reply } else { mismatch = true }
                 }
@@ -271,6 +338,30 @@ public final class ViewerBrowser: @unchecked Sendable {
 
 /// Start with Bonjour, then try only a previously authenticated private route.
 /// The session initializer checks the current Keychain record a second time.
+/// Interface presence is a candidate, never proof that a peer is reachable.
+/// Only previously verified, currently assigned addresses can be reused.
+public struct PrivateRoutes: Sendable, Equatable {
+    public struct Candidate: Identifiable, Sendable, Equatable {
+        public let id: String
+        public let tunnel: Bool
+        public let saved: Bool
+    }
+    public let candidates: [Candidate]
+    public let missingSavedAddress: Bool
+    public init(saved: String?, tunnels: [String] = Nearby.tunnelAddresses, local: [String] = Nearby.addresses) {
+        let interfaces = Set(tunnels)
+        candidates = Set(tunnels + local).compactMap { address -> Candidate? in
+            guard let ip = try? privateIP(address), ip.rawValue.first != 127 else { return nil }
+            return Candidate(id: address, tunnel: interfaces.contains(address), saved: address == saved)
+        }.sorted {
+            if $0.saved != $1.saved { return $0.saved }
+            if $0.tunnel != $1.tunnel { return $0.tunnel }
+            return $0.id < $1.id
+        }
+        missingSavedAddress = saved != nil && !candidates.contains(where: { $0.saved })
+    }
+}
+
 public enum RecoveryPlan {
     /// A manual search has its own deadline. A saved private address may
     /// take a full 20-second polling interval before the Mac contacts us.
@@ -283,10 +374,40 @@ public enum RecoveryPlan {
         now.advanced(by: .seconds(remote ? 120 : 45))
     }
 
-    public static func refreshViewer(advertised: String, current: [String], age: Duration) -> Bool {
+    /// An eligible private endpoint is a local address used during an earlier
+    /// authenticated private session. Never bind to a new or unassigned address.
+    public static func viewerRoute(
+        saved: String?, available: [String], permitted: Bool, searching: Bool, recovering: Bool
+    ) -> String? {
+        guard permitted, searching || recovering, let saved, available.contains(saved),
+            saved != "127.0.0.1", (try? privateIP(saved)) != nil
+        else { return nil }
+        return saved
+    }
+    public static func refreshViewer(
+        advertised: String, current: [String], age: Duration, openingRoute: Bool = false
+    ) -> Bool {
+        // An unanswered advertisement expires. Never tear down a confirmed
+        // path just because Bonjour reached its periodic refresh boundary.
+        if openingRoute { return false }
         if age >= .seconds(55) { return true }
         guard age >= .seconds(2) else { return false }
         return advertised.hasPrefix("hz-") ? !current.isEmpty : !current.contains(advertised)
+    }
+
+    public static func viewerDeadline(
+        internet: Bool, fallback: Bool, routed: Bool, now: ContinuousClock.Instant = .now
+    ) -> ContinuousClock.Instant {
+        guard internet else { return searchDeadline(routed: routed, now: now) }
+        return now.advanced(by: .seconds(fallback ? 76 : 48))
+    }
+
+    /// A challenge and a pending bridge have their own timeouts. Rebinding
+    /// either one after nine seconds used to interrupt a valid attempt.
+    public static func retryStalledSetup(
+        age: Duration, waitingForNearby: Bool, reviewing: Bool, fallback: Bool
+    ) -> Bool {
+        !waitingForNearby && !reviewing && age >= .seconds(fallback ? 32 : 12)
     }
 
     public static func route(

@@ -30,7 +30,7 @@ import SwiftUI
         browser.stateUpdateHandler = { [weak self] status in
             if case .failed = status {
                 Task { @MainActor in
-                    self?.error = "Discovery unavailable. Check Local Network access or enter an address."
+                    self?.error = "Allow Local Network access in Settings and try again."
                 }
             }
         }

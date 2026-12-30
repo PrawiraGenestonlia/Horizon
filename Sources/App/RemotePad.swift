@@ -9,6 +9,7 @@ import SwiftUI
     struct RemoteCanvas: View {
         let session: PrivateSession
         let surface: Surface
+        let videoSize: StreamQuality
         let desktop: Bool
         let controlling: Bool
         let direct: Bool
@@ -19,17 +20,19 @@ import SwiftUI
         @State private var pointer = CGPoint(x: 960, y: 540)
         var body: some View {
             DesktopCanvas(
-                surface: surface, label: desktop ? "Shared" : "Remote synthetic", compare: false, zoom: $zoom,
+                surface: surface, label: desktop ? "Shared" : "Remote synthetic", compare: false,
+                videoSize: videoSize, zoom: $zoom,
                 pan: $pan
             )
             .allowsHitTesting(!controlling)
             .overlay {
                 if controlling {
                     GeometryReader { geo in
-                        let rect = Viewport(size: geo.size, zoom: zoom, pan: pan).frame
+                        let rect = Viewport(size: geo.size, zoom: zoom, pan: pan, source: videoSize).videoFrame
                         ZStack {
                             RemotePad(
-                                session: session, direct: direct, keyboard: keyboard, modifiers: $modifiers,
+                                session: session, videoSize: videoSize, direct: direct, keyboard: keyboard,
+                                modifiers: $modifiers,
                                 pointer: $pointer)
                         }.frame(width: rect.width, height: rect.height).position(x: rect.midX, y: rect.midY)
                     }.clipped().onDisappear { session.input(.release) }
@@ -40,14 +43,16 @@ import SwiftUI
 
     struct RemotePad: NSViewRepresentable {
         let session: PrivateSession
+        let videoSize: StreamQuality
         let direct, keyboard: Bool
         @Binding var modifiers: UInt8
         @Binding var pointer: CGPoint
         func makeNSView(context: Context) -> MacPad { MacPad(session: session) }
-        func updateNSView(_ view: MacPad, context: Context) {}
+        func updateNSView(_ view: MacPad, context: Context) { view.videoSize = videoSize }
     }
 
     final class MacPad: NSView {
+        var videoSize: StreamQuality = .hd
         let session: PrivateSession
         init(session: PrivateSession) {
             self.session = session
@@ -71,10 +76,10 @@ import SwiftUI
         func pointer(_ event: NSEvent, _ action: PointerAction) {
             guard bounds.width > 0, bounds.height > 0 else { return }
             let p = convert(event.locationInWindow, from: nil)
-            session.input(
-                .pointer(
-                    action, min(1919, max(0, Int(p.x * 1920 / bounds.width))),
-                    min(1079, max(0, Int(p.y * 1080 / bounds.height)))))
+            guard let pixel = Viewport(size: bounds.size, source: videoSize).pixel(p, dragging: true) else {
+                return
+            }
+            session.input(.pointer(action, Int(pixel.x), Int(pixel.y)))
         }
         override func mouseMoved(with event: NSEvent) { pointer(event, .move) }
         override func mouseDragged(with event: NSEvent) { pointer(event, .move) }
@@ -120,12 +125,24 @@ import SwiftUI
     struct RemotePad: UIViewRepresentable {
         let session: PrivateSession
         let direct, keyboard, controlling: Bool
+        let sensitivity: Double
+        let edgeTravel: Bool
+        let lockDrag: Bool
+        @Binding var holding: Bool
         @Binding var modifiers: UInt8
         @Binding var pointer: CGPoint
         @Binding var framing: DesktopFraming
+        let afterClick: () -> Void
+        let afterScroll: () -> Void
         func makeUIView(context: Context) -> TouchPad { TouchPad(session: session) }
         func updateUIView(_ view: TouchPad, context: Context) {
             if view.controlling && (!controlling || view.direct != direct) { view.releaseInput() }
+            if view.window == nil { view.restorePointer(pointer) }
+            view.sensitivity = sensitivity
+            view.edgeTravel = edgeTravel
+            view.lockDrag = lockDrag
+            view.onHolding = { holding = $0 }
+            if view.locked && !holding { view.releaseInput() }
             view.controlling = controlling
             view.direct = direct
             view.framing = framing
@@ -133,6 +150,8 @@ import SwiftUI
             view.clearModifiers = { modifiers = 0 }
             view.onPointer = { pointer = $0 }
             view.onFraming = { framing = $0 }
+            view.afterClick = afterClick
+            view.afterScroll = afterScroll
             if keyboard && controlling && !view.editor.isFirstResponder {
                 view.editor.becomeFirstResponder()
             } else if (!keyboard || !controlling) && view.editor.isFirstResponder {
@@ -154,13 +173,29 @@ import SwiftUI
         var onFraming: ((DesktopFraming) -> Void)?
         private var pinchOrigin = CGPoint.zero
         private var pinchFraming = DesktopFraming()
+        var sensitivity = 1.0
+        var edgeTravel = false
+        private var edgeTask: Task<Void, Never>?
+        func restorePointer(_ pixel: CGPoint) { point = pixel }
         private var dragging = false
+        var lockDrag = false
+        var onHolding: ((Bool) -> Void)?
+        private(set) var locked = false
+        private var pencilDown = false
         private var pinching = false
         private var lastSize = CGSize.zero
         private var viewport: Viewport { framing.viewport(in: bounds.size) }
         func releaseInput() {
+            pixels = ScrollPixels()
             if controlling { session.input(.release) }
             dragging = false
+            pencilDown = false
+            if locked {
+                locked = false
+                Task { @MainActor [weak self] in self?.onHolding?(false) }
+            }
+            edgeTask?.cancel()
+            edgeTask = nil
         }
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -173,6 +208,10 @@ import SwiftUI
         var direct = false
         var modifiers: UInt8 = 0
         var clearModifiers: (() -> Void)?
+        var afterClick: (() -> Void)?
+        var afterScroll: (() -> Void)?
+        private var pixels = ScrollPixels()
+        private var scrolledOnce = false
         var onPointer: ((CGPoint) -> Void)?
         private var point = CGPoint(x: 960, y: 540)
         private var start = CGPoint.zero
@@ -181,7 +220,12 @@ import SwiftUI
         init(session: PrivateSession) {
             self.session = session
             super.init(frame: .zero)
+            let zoom = UITapGestureRecognizer(target: self, action: #selector(doubleZoom))
+            zoom.numberOfTapsRequired = 2
+            zoom.delegate = self
+            addGestureRecognizer(zoom)
             let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.delegate = self
             let right = UITapGestureRecognizer(target: self, action: #selector(tapped))
             right.numberOfTouchesRequired = 2
             let hold = UILongPressGestureRecognizer(target: self, action: #selector(held))
@@ -196,7 +240,16 @@ import SwiftUI
             pinch.delegate = self
             tap.require(toFail: right)
             right.require(toFail: pinch)
-            for gesture in [tap, right, hold, drag, scroll, pinch] { addGestureRecognizer(gesture) }
+            for gesture in [tap, right, hold, drag, scroll, pinch] {
+                gesture.allowedTouchTypes = [UITouch.TouchType.direct, .indirect, .indirectPointer].map {
+                    NSNumber(value: $0.rawValue)
+                }
+                addGestureRecognizer(gesture)
+            }
+            let pencil = UILongPressGestureRecognizer(target: self, action: #selector(pencilStroke))
+            pencil.minimumPressDuration = 0
+            pencil.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            addGestureRecognizer(pencil)
             let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered))
             addGestureRecognizer(hover)
             editor.frame = CGRect(x: 0, y: 0, width: 2, height: 2)
@@ -263,6 +316,8 @@ import SwiftUI
                 let code = Int(key.keyCode.rawValue)
                 let special: [Int: UInt16] = [
                     40: 36, 41: 53, 42: 51, 43: 48, 44: 49, 79: 124, 80: 123, 81: 125, 82: 126,
+                    74: 115, 75: 116, 76: 117, 77: 119, 78: 121,
+                    30: 18, 31: 19, 32: 20, 33: 21, 34: 23, 35: 22, 36: 26, 37: 28, 38: 25, 39: 29,
                 ]
                 if let k = special[code] ?? ((4...29).contains(code) ? Self.letters[code - 4] : nil) {
                     session.input(.key(k, true, flags))
@@ -297,8 +352,7 @@ import SwiftUI
         }
         private func send(_ action: PointerAction, follow: Bool = true) {
             guard controlling, !pinching else { return }
-            point.x = min(1919, max(0, point.x))
-            point.y = min(1079, max(0, point.y))
+            point = framing.source.clampInput(point)
             if follow && !direct {
                 let prior = framing
                 framing.follow(point, in: bounds.size)
@@ -316,16 +370,48 @@ import SwiftUI
             guard controlling, absolute(g) else { return }
             send(.move, follow: false)
         }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let tap = gestureRecognizer as? UITapGestureRecognizer else { return true }
+            return tap.numberOfTapsRequired == 2 ? !controlling : controlling
+        }
+        @objc private func doubleZoom(_ g: UITapGestureRecognizer) {
+            guard !controlling, !pinching, let pixel = viewport.pixel(g.location(in: self)) else { return }
+            framing =
+                framing.zoom(in: bounds.size) >= 2.5 ? DesktopFraming() : DesktopFraming(.manual(3), center: pixel)
+            onFraming?(framing)
+        }
+        // Pencil always points to the exact pixel, even in trackpad mode.
+        @objc private func pencilStroke(_ g: UILongPressGestureRecognizer) {
+            guard controlling, !pinching, !locked else { return }
+            switch g.state {
+            case .began:
+                guard absolute(g) else { return }
+                pencilDown = true
+                send(.down, follow: false)
+            case .changed where pencilDown:
+                if absolute(g, clamp: true) { send(.move, follow: false) }
+            default:
+                if pencilDown { send(.up, follow: false) }
+                pencilDown = false
+            }
+        }
         @objc func tapped(_ g: UITapGestureRecognizer) {
             guard controlling, !pinching, !direct || absolute(g) else { return }
+            if locked {
+                send(.up)
+                locked = false
+                onHolding?(false)
+                return
+            }
             let right = g.numberOfTouchesRequired == 2
             send(right ? .rightDown : .down)
             send(right ? .rightUp : .up)
+            if !right { afterClick?() }
             if !editor.isFirstResponder { becomeFirstResponder() }
         }
         private func movePoint(_ delta: CGPoint) {
             // Keep fine movements precise while zoomed, with enough travel to cross the display.
-            let gain = min(3.5, max(0.6, 1920 / max(1, viewport.frame.width)))
+            let gain = min(3.5, max(0.6, 1920 / max(1, viewport.frame.width))) * min(1.6, max(0.6, sensitivity))
             point.x += delta.x * gain
             point.y += delta.y * gain
         }
@@ -350,7 +436,23 @@ import SwiftUI
                 guard !direct || absolute(g) else { return }
                 start = p
                 dragging = true
-                send(.down)
+                if !locked { send(.down) }
+                if !direct && edgeTravel {
+                    edgeTask?.cancel()
+                    edgeTask = Task { @MainActor [weak self] in
+                        while !Task.isCancelled {
+                            try? await Task.sleep(for: .milliseconds(33))
+                            guard !Task.isCancelled, let self, self.controlling, self.dragging, self.edgeTravel,
+                                !self.direct, !self.pinching, self.window != nil
+                            else { return }
+                            let delta = DesktopFraming.edgeStep(at: self.start, in: self.bounds.size)
+                            if delta != .zero {
+                                self.movePoint(delta)
+                                self.send(.move)
+                            }
+                        }
+                    }
+                }
             } else if dragging {
                 if direct {
                     _ = absolute(g, clamp: true)
@@ -362,22 +464,35 @@ import SwiftUI
                     send(.move)
                 } else {
                     dragging = false
-                    send(.up)
+                    edgeTask?.cancel()
+                    if g.state == .ended && lockDrag && !direct {
+                        locked = true
+                        onHolding?(true)
+                    } else {
+                        send(.up)
+                        locked = false
+                        onHolding?(false)
+                    }
                 }
             }
         }
         @objc func scrolled(_ g: UIPanGestureRecognizer) {
             let delta = g.translation(in: self)
             g.setTranslation(.zero, in: self)
-            guard !pinching, g.state == .changed else { return }
+            if g.state == .began || pinching { pixels = ScrollPixels() }
+            guard !pinching, g.state == .changed || g.state == .began else { return }
             if !controlling {
                 framing.shift(CGSize(width: delta.x, height: delta.y), in: bounds.size)
                 onFraming?(framing)
                 return
             }
-            guard !direct || absolute(g) else { return }
+            guard !direct || absolute(g), let input = pixels.take(dx: delta.x, dy: delta.y) else { return }
             send(.move)
-            session.input(.scroll(Int(delta.x * 2), Int(delta.y * 2)))
+            session.input(input)
+            if !scrolledOnce {
+                scrolledOnce = true
+                afterScroll?()
+            }
         }
     }
 
@@ -392,7 +507,7 @@ import SwiftUI
                             .accessibilityLabel(["Command", "Option", "Control", "Shift"][i])
                             .frame(minWidth: 44, minHeight: 44)
                             .background(
-                                flags & (1 << i) != 0 ? Color.accentColor.opacity(0.25) : .clear,
+                                flags & (1 << i) != 0 ? HorizonStyle.action.opacity(0.25) : .clear,
                                 in: .rect(cornerRadius: 9))
                     }
                     ForEach(0..<6, id: \.self) { i in
